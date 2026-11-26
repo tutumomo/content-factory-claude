@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "output/verify.json",
+  "description": "成片驗證報告：檢查項、來源計畫與降級紀錄。",
+  "type": "object",
+  "required": ["checks"],
+  "properties": {
+    "size": {"type": "array", "items": {"type": "integer"}},
+    "duration": {"type": "number", "minimum": 0},
+    "running": {"type": "boolean"},
+    "checks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {"ok": {"type": "boolean"}}
+      }
+    },
+    "plan": {"type": "object"},
+    "sources": {"type": "object"},
+    "cache": {"type": "object"},
+    "render_grammar": {"type": "object"}
+  }
+}

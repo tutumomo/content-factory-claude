@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "assets/manifest.json",
+  "description": "生成履歷：這支片子的模型、角色、種子與 prompt 雜湊，用來重現或撤回。",
+  "type": "object",
+  "required": ["episode_id", "mode", "rating", "created", "models", "scenes"],
+  "properties": {
+    "episode_id": {"type": "string"},
+    "mode": {"type": "string"},
+    "rating": {"type": "string"},
+    "created": {"type": "number"},
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {"kind": {"type": "string", "enum": ["comfy", "h3video"]}}
+      }
+    },
+    "llm": {"type": "object"},
+    "characters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "description_sha256": {"type": "string"},
+          "seed_base": {"type": "integer"}
+        }
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "kind", "seed"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "kind": {"type": "string"},
+          "seed": {"type": "integer"},
+          "prompt_sha256": {"type": "string"},
+          "characters": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

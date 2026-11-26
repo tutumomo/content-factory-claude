@@ -131,10 +131,14 @@ def _draw_text_block(d, x, y, fh, hl, fb, bl, head_fill, body_fill, bullet_fill=
     return y
 
 
-def slide(scene: dict, size: tuple[int, int], out: Path, channel: str = "", index: int = 0, total: int = 0) -> Path:
+def slide(scene: dict, size: tuple[int, int], out: Path, channel: str = "", index: int = 0, total: int = 0,
+          palette: tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None = None) -> Path:
+    """`palette` = (bg, accent, ink) from the episode's style card (style_tokens.palette_for);
+    without it the built-in three-palette rotation is used."""
     W, H = size
     style = scene.get("style") or "clean"
     rng = _rng(scene.get("headline", "") + str(index))
+    bg_p, accent_p, ink_p = palette or PALETTES[index % len(PALETTES)]
     head = scene.get("headline") or ""
     bullets = [b for b in (scene.get("bullets") or []) if b][:3]
     vertical = H > W
@@ -145,7 +149,7 @@ def slide(scene: dict, size: tuple[int, int], out: Path, channel: str = "", inde
     hs, bs = (0.15, 0.062) if vertical else (0.085, 0.034)
 
     if style == "bigtype":
-        bg, accent, ink = PALETTES[index % len(PALETTES)]
+        bg, accent, ink = bg_p, accent_p, ink_p
         img = Image.new("RGB", size, bg)
         d = ImageDraw.Draw(img)
         d.rectangle([0, 0, int(W * 0.03), H], fill=accent)
@@ -212,7 +216,7 @@ def slide(scene: dict, size: tuple[int, int], out: Path, channel: str = "", inde
     else:  # clean
         img = Image.new("RGB", size, (246, 247, 249))
         d = ImageDraw.Draw(img)
-        d.rectangle([0, 0, W, int(H * 0.012)], fill=(37, 99, 235))
+        d.rectangle([0, 0, W, int(H * 0.012)], fill=accent_p)
         fh, hl, fb, bl, h = _text_block(d, head, bullets, W - 2 * margin - int(W * bs * 1.6), vertical, hs * 0.9, bs, "", W)
         y = top + max(0, (area_h - h) // 2)
         for ln in hl:
@@ -221,7 +225,7 @@ def slide(scene: dict, size: tuple[int, int], out: Path, channel: str = "", inde
         y += int(fb.size * 0.9) if bl else 0
         for i, lines in enumerate(bl, 1):
             s = int(fb.size * 1.3)
-            d.rounded_rectangle([margin, y + int(fb.size * 0.1), margin + s, y + int(fb.size * 0.1) + s], 12, fill=(37, 99, 235))
+            d.rounded_rectangle([margin, y + int(fb.size * 0.1), margin + s, y + int(fb.size * 0.1) + s], 12, fill=accent_p)
             d.text((margin + s // 2, y + int(fb.size * 0.1) + s // 2), str(i), font=fb, fill="white", anchor="mm")
             for ln in lines:
                 d.text((margin + int(fb.size * 1.8), y), ln.strip(), font=fb, fill=(55, 65, 81))
@@ -240,13 +244,15 @@ def slide(scene: dict, size: tuple[int, int], out: Path, channel: str = "", inde
     return out
 
 
-def plate(scene: dict, size: tuple[int, int], out: Path, index: int = 0) -> Path:
+def plate(scene: dict, size: tuple[int, int], out: Path, index: int = 0,
+          palette: tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None = None) -> Path:
     """Text-free background in the same style as `slide`, for renderers that animate the text themselves."""
     W, H = size
     style = scene.get("style") or "clean"
     rng = _rng(scene.get("headline", "") + str(index))
+    bg_p, accent_p, _ink_p = palette or PALETTES[index % len(PALETTES)]
     if style == "bigtype":
-        bg, accent, _ = PALETTES[index % len(PALETTES)]
+        bg, accent = bg_p, accent_p
         img = Image.new("RGB", size, bg)
         ImageDraw.Draw(img).rectangle([0, 0, int(W * 0.03), H], fill=accent)
     elif style == "papercut":
@@ -266,14 +272,15 @@ def plate(scene: dict, size: tuple[int, int], out: Path, index: int = 0) -> Path
         img = img.filter(ImageFilter.GaussianBlur(0.8))
     else:  # clean
         img = Image.new("RGB", size, (246, 247, 249))
-        ImageDraw.Draw(img).rectangle([0, 0, W, int(H * 0.012)], fill=(37, 99, 235))
+        ImageDraw.Draw(img).rectangle([0, 0, W, int(H * 0.012)], fill=accent_p)
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out, quality=92)
     return out
 
 
 def scene_with_bg(scene: dict, size: tuple[int, int], bg: Path, out: Path, channel: str = "",
-                  index: int = 0, total: int = 0) -> Path:
+                  index: int = 0, total: int = 0,
+                  palette: tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None = None) -> Path:
     """Generated background + headline/bullets overlay. Text stays readable, subtitles keep their zone."""
     W, H = size
     vertical = H > W
@@ -300,7 +307,7 @@ def scene_with_bg(scene: dict, size: tuple[int, int], bg: Path, out: Path, chann
 
     d = ImageDraw.Draw(img)
     margin = int(W * 0.07)
-    accent = PALETTES[index % len(PALETTES)][1]
+    accent = (palette or PALETTES[index % len(PALETTES)])[1]
     d.rectangle([margin, int(H * 0.08), margin + int(W * 0.012), int(H * 0.08) + int(H * 0.16)], fill=accent)
 
     head = scene.get("headline") or ""
@@ -335,13 +342,17 @@ def scene_with_bg(scene: dict, size: tuple[int, int], bg: Path, out: Path, chann
     return out
 
 
-def thumbnail(main: str, sub: str, theme: str, variant: int, out: Path, vertical: bool = False) -> Path:
+def thumbnail(main: str, sub: str, theme: str, variant: int, out: Path, vertical: bool = False,
+              accent_rgb: tuple[int, int, int] | None = None) -> Path:
+    """`accent_rgb` comes from the episode's style card; without it the built-in rotation is used."""
     W, H = (1080, 1920) if vertical else (1280, 720)
     rng = _rng(main + str(variant))
     if theme == "light":
-        bg, ink, accent = (250, 246, 232), (20, 20, 20), [(230, 40, 40), (20, 110, 230), (240, 160, 0)][variant % 3]
+        bg, ink = (250, 246, 232), (20, 20, 20)
+        accent = accent_rgb or [(230, 40, 40), (20, 110, 230), (240, 160, 0)][variant % 3]
     else:
-        bg, ink, accent = (14, 16, 22), (255, 255, 255), [(255, 214, 0), (80, 230, 160), (255, 90, 90)][variant % 3]
+        bg, ink = (14, 16, 22), (255, 255, 255)
+        accent = accent_rgb or [(255, 214, 0), (80, 230, 160), (255, 90, 90)][variant % 3]
     img = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(img)
     layout = 1 if vertical else variant % 2

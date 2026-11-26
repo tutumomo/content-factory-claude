@@ -247,6 +247,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "remotion_dir": "",                # 空 = app 旁邊的 remotion/
         "remotion_video": True,            # Remotion 畫面用實拍／H3 影片本身（False = 只取一張靜態畫格）
     },
+    "cache": {
+        "enabled": True,                   # 生成資產快取：同樣的 prompt／seed／模型不重複燒 GPU
+        "max_gb": 20,                      # 上限；超過依最後使用時間 LRU 淘汰
+        "dir": "",                         # 空 = data/cache
+    },
     "pipeline": {
         "review_script": True,             # gate: user reviews script before assembly
         "review_storyboard": True,         # gate: cheap scene preview before TTS/render
@@ -267,6 +272,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "source_search_engine": "auto",    # auto | claude | bing | wikipedia (auto = Claude CLI when it is the LLM, then Bing, Wikipedia)
         "source_search_max": 3,            # readable pages to keep from one search
         "slideshow_risk_max": 0.7,         # 幀對「幾乎無變化」比例上限；超過記警告（畫面變化檢查）
+        "schema_check": True,              # 核心 artifact（brief/script/storyboard/manifest/verify）驗 schema
+        "schema_strict": False,            # True = schema 不合格就讓這一站失敗（預設只記警告）
     },
     "ui": {
         "nav_layout": "top",               # top | side
@@ -863,6 +870,9 @@ def _norm_style(s: dict) -> dict:
         "words": _norm_list(s.get("words")),
         "avoid": _norm_list(s.get("avoid")),
         "visual": str(s.get("visual") or "").strip(),   # 畫面方向；舊卡沒有這欄就是空字串
+        # 機器可讀設計 tokens（調色盤／字重／動態節奏／音樂音量）。空 dict = 用分類預設，
+        # 見 style_tokens.tokens_for：模組預設 ← 分類預設 ← 這裡的覆寫。
+        "tokens": dict(s["tokens"]) if isinstance(s.get("tokens"), dict) else {},
         # NSFW 相關欄位。舊卡沒有這幾欄，一律當成一般內容，不會被誤判成成人牌。
         "nsfw": bool(s.get("nsfw", False)),
         "rating_min": str(s.get("rating_min") or "general").strip().lower(),

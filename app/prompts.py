@@ -12,6 +12,19 @@ STYLES = {
     "clean": "乾淨資訊卡：步驟、比較、清單",
 }
 
+# 畫面版型：default 是原本的標題＋條列，其餘由 Remotion 的元件畫（Pillow 字卡一律用 default）
+LAYOUTS = {"default", "stat", "kpi", "compare", "callout", "bar"}
+
+LAYOUT_HINT = """版型（選填；讓畫面不要只有標題＋條列）：
+- layout：default（標題＋至多 3 條重點）／stat（單一大數字）／kpi（2–4 格指標）／compare（左右對照）／callout（一個重點框）／bar（長條圖）。
+- data：只有非 default 才需要，數字必須來自原文。
+  stat → {"value":"42%","label":"成長率","note":"來源"}
+  kpi → {"items":[{"label":"延遲","value":"120 ms"},{"label":"成本","value":"$0.8"}]}
+  compare → {"left":{"title":"舊做法","items":["…"]},"right":{"title":"新做法","items":["…"]}}
+  callout → {"title":"重點","text":"一句話"}
+  bar → {"bars":[{"label":"Q1","value":30},{"label":"Q2","value":52}],"unit":"%"}
+沒有明確可比的數字就用 default；整支片子的非 default 版型不要超過三分之一。"""
+
 
 # ---------- 編輯方法論（改寫自 AIHOT，MIT；見 THIRD_PARTY.md） ----------
 
@@ -150,7 +163,9 @@ music 是整支片子的背景音樂風格（純音樂、無人聲），例如 "
 講稿要像真人說話：短句、口語、具體例子；不要 AI 腔、不要套話、不要過度排比。英文專有名詞保留原文。
 開場與收尾（長片必守；短片與輪播只取用得到的部分）：
 - 開場第 1–2 個畫面先給觀眾一個留下來的理由：本片要回答的問題，加一句路線圖（例如「這期講三件事：怎麼裝、怎麼拆、哪裡會看走眼」）。路線圖用講稿說出來，不另外加畫面。
-- 收尾在行動呼籲之前留一個畫面講限制、代價或踩坑（例如「不過這種做法有幾個地方要注意」）。資料裡找不到就講「我還沒驗證到」的部分，不要編。"""
+- 收尾在行動呼籲之前留一個畫面講限制、代價或踩坑（例如「不過這種做法有幾個地方要注意」）。資料裡找不到就講「我還沒驗證到」的部分，不要編。
+
+""" + LAYOUT_HINT
 
 # 敘事模式的講稿結構：多一個 characters（這個畫面出現哪些角色），其餘與新聞模式相同。
 SCRIPT_SHAPE_NARRATIVE = """輸出：{"working_title":"暫定標題","music":"英文一句背景音樂風格","scenes":[{"narration":"這個畫面要念的講稿（口語、短句）","headline":"畫面大標（12 字內）","bullets":["畫面重點，最多 3 條，每條 18 字內"],"style":"bigtype|papercut|corkboard|clean","visual":"英文一句畫面描述","characters":["這個畫面出現的角色代號"],"stock_query":"英文 2-5 個字的實拍素材關鍵詞","sfx":"音效標籤","emotion":"念這段的口氣"}]}
@@ -166,7 +181,9 @@ music 是整支片子的背景音樂風格（純音樂、無人聲），例如 "
 敘事的鋪陳（長片必守；短片只取用得到的部分）：
 - 開場第 1–2 個畫面先建立情境與角色，讓觀眾知道這是誰、在哪裡、想要什麼。
 - 中段要有一個轉折，不要一路平鋪；轉折前後的情緒與力道要不一樣。
-- 收尾要收束，不要停在半空中，也不要用一句話把所有事講完。"""
+- 收尾要收束，不要停在半空中，也不要用一句話把所有事講完。
+
+""" + LAYOUT_HINT
 
 
 def script(ep: dict, direction: dict, sources: str, source_state: dict | None = None) -> tuple[str, str]:

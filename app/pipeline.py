@@ -14,7 +14,8 @@ from pathlib import Path
 
 import httpx
 
-from . import characters, comfy, cost, editorial, h3video, llm, media, music, prompts, render, sfx, sources, stock, stock_audio, store, video, websearch, yt_page
+from . import (asset_cache, characters, comfy, cost, editorial, h3video, llm, media, music, prompts, render,
+               schema_check, sfx, sources, stock, stock_audio, store, style_tokens, video, websearch, yt_page)
 
 STAGES = ["sources", "brief", "script", "critique", "storyboard", "assemble", "package", "review", "approved"]
 STAGE_LABEL = {
@@ -307,6 +308,7 @@ def st_brief(ep: dict) -> bool:
         return True
     sys, pr = prompts.brief(ep, sources_text(eid), _source_state(ep))
     data = llm.complete_json("brief", sys, pr)
+    _schema_gate(eid, "brief", data, "方向簡報")
     store.write_json(eid, "brief.json", data)
     wait(eid, "direction")
     return False
@@ -316,13 +318,27 @@ def st_script(ep: dict) -> bool:
     eid = ep["id"]
     sys, pr = prompts.script(ep, ep["direction"], sources_text(eid), _source_state(ep))
     scr = llm.complete_json("script", sys, pr)
-    _validate_script(scr)
+    _validate_script(scr, eid)
     store.write_json(eid, "script.json", scr)
     store.log(eid, f"講稿 {len(scr['scenes'])} 個畫面，{sum(len(s['narration']) for s in scr['scenes'])} 字")
     return True
 
 
-def _validate_script(scr: dict) -> None:
+def _schema_gate(eid: str, name: str, obj, label: str) -> dict | None:
+    """核心 artifact 的結構檢查。預設只記警告；pipeline.schema_strict=True 時讓這一站直接失敗。"""
+    cfg = store.get_settings()["pipeline"]
+    if not cfg.get("schema_check", True):
+        return None
+    res = schema_check.check(name, obj)
+    if not res["ok"]:
+        head = "；".join(res["errors"][:3])
+        if cfg.get("schema_strict"):
+            raise llm.LLMError(f"{label}結構不合格：{head}")
+        store.log(eid, f"⚠ {label}結構有 {res.get('count', 0)} 處問題：{head}")
+    return res
+
+
+def _validate_script(scr: dict, eid: str = "") -> None:
     if not isinstance(scr, dict) or not scr.get("scenes"):
         raise llm.LLMError("講稿缺少 scenes")
     for s in scr["scenes"]:
@@ -334,6 +350,10 @@ def _validate_script(scr: dict) -> None:
         s["visual"] = str(s.get("visual") or "").strip()
         s["stock_query"] = str(s.get("stock_query") or "").strip()[:80]
         s["emotion"] = str(s.get("emotion") or "").strip()[:8]
+        # 畫面版型：只收已知的幾種；default 不帶 data，元件才不會拿到半套資料
+        lay = str(s.get("layout") or "").strip().lower()
+        s["layout"] = lay if lay in prompts.LAYOUTS else "default"
+        s["data"] = s.get("data") if s["layout"] != "default" and isinstance(s.get("data"), dict) else {}
         s["sfx"] = sfx.normalize(str(s.get("sfx") or ""))
     m = scr.get("music")
     if isinstance(m, dict):
@@ -343,6 +363,8 @@ def _validate_script(scr: dict) -> None:
     scr["scenes"] = [s for s in scr["scenes"] if s["narration"]]
     if not scr["scenes"]:
         raise llm.LLMError("講稿沒有可念的內容")
+    if eid:
+        _schema_gate(eid, "script", scr, "講稿")
 
 
 def st_critique(ep: dict) -> bool:
@@ -356,7 +378,7 @@ def st_critique(ep: dict) -> bool:
         store.log(eid, "依使用者意見修稿")
         sys, pr = prompts.revise(ep, scr, {}, ep["revise_feedback"])
         scr = llm.complete_json("revise", sys, pr)
-        _validate_script(scr)
+        _validate_script(scr, eid)
         store.write_json(eid, "script.json", scr)
         store.update_episode(eid, revise_feedback=None)
     for rnd in range(1, cfg["critique_max_rounds"] + 1):
@@ -383,7 +405,7 @@ def st_critique(ep: dict) -> bool:
             break
         sys, pr = prompts.revise(ep, scr, reviews)
         scr = llm.complete_json("revise", sys, pr)
-        _validate_script(scr)
+        _validate_script(scr, eid)
         store.write_json(eid, "script.json", scr)
     last = rounds[-1]["reviews"]
     passed = all(r["score"] >= cfg["critique_threshold"] for r in last.values())
@@ -408,7 +430,8 @@ def _render_ffmpeg(clips: list[Path], ass: Path, out: Path, assets: Path, bgm: P
 def _render_remotion(eid: str, clips: list[Path], scenes: list[dict], durs: list[float],
                      cues: list[dict], size: tuple[int, int], assets: Path, out: Path,
                      bgm: Path | None, t0: float, mc: dict, channel: str,
-                     imgs: list[str] | None = None, videos: list[str] | None = None) -> Path:
+                     imgs: list[str] | None = None, videos: list[str] | None = None,
+                     theme: dict | None = None) -> Path:
     """Animated composition: soundtrack is prepared first, the React render supplies the picture."""
     chk = video.available()
     if not chk["ok"]:
@@ -422,7 +445,7 @@ def _render_remotion(eid: str, clips: list[Path], scenes: list[dict], durs: list
         mixed = media.loudnorm_copy(joined, assets / "mixed.mp4")
     track = media.extract_audio(mixed, assets / "track.m4a")
     store.log(eid, f"Remotion：渲染 {len(scenes)} 個畫面的動畫")
-    props = video.build_props(scenes, cues, size, durs, channel=channel, imgs=imgs, videos=videos)
+    props = video.build_props(scenes, cues, size, durs, channel=channel, imgs=imgs, videos=videos, theme=theme)
     vid = video.render(assets, props, assets / "remotion.mp4")
     return media.mux_audio(vid, track, out, t0)
 
@@ -441,11 +464,12 @@ def st_storyboard(ep: dict) -> bool:
     thumb = (540, 960) if ep["format"] == "short" else (960, 540)
     channel = store.get_channel()["name"]
     total = len(scr["scenes"])
+    palette = style_tokens.palette_for(store.get_style(ep.get("style_id")) or store.get_style() or {})
     items, est_total = [], 0.0
     for i, sc in enumerate(scr["scenes"]):
         img = sb / f"sb{i:02d}.jpg"
         try:
-            render.slide(sc, thumb, img, channel, i, total)
+            render.slide(sc, thumb, img, channel, i, total, palette=palette)
         except Exception as e:  # a missing thumbnail must not block the gate
             store.log(eid, f"分鏡縮圖 {i + 1} 失敗：{e}")
         chars = len(re.sub(r"\s", "", sc["narration"]))
@@ -454,6 +478,7 @@ def st_storyboard(ep: dict) -> bool:
         items.append({"index": i, "headline": sc.get("headline", ""), "narration": sc["narration"],
                       "est_seconds": secs, "sfx": sc.get("sfx", ""), "visual": sc.get("visual", ""),
                       "thumb": f"storyboard/sb{i:02d}.jpg" if img.exists() else ""})
+    _schema_gate(eid, "storyboard", {"scenes": items, "est_total": round(est_total, 1)}, "分鏡")
     store.write_json(eid, "output/storyboard.json",
                      {"scenes": items, "est_total": round(est_total, 1), "size": list(size),
                       "format": ep["format"], "created": time.time()})
@@ -670,6 +695,7 @@ def _assemble_gallery(ep: dict) -> bool:
     plan, br = sources.start(["visuals"], rating=rating)
     vis = store.get_settings()["visuals"]
     items: list[dict] = []
+    asset_cache.take_stats()
     ep_cards, _card_errs = characters.usable_cards(list(ep.get("characters") or []), rating)
     for i, sc in enumerate(shots):
         desc = (sc.get("visual") or sc.get("headline") or "").strip()
@@ -694,7 +720,7 @@ def _assemble_gallery(ep: dict) -> bool:
         "圖片": {"ok": bool(items), "value": f"{len(items)} 張"},
         "分級": {"ok": True, "value": store.RATING_LABEL.get(rating, rating)},
         "成品形態": {"ok": True, "value": "圖片集：圖＋圖說"},
-    }, "plan": plan.to_dict(), "sources": {"plan": [plan.line("visuals")]}}
+    }, "plan": plan.to_dict(), "sources": {"plan": [plan.line("visuals")]}, "cache": asset_cache.take_stats()}
     store.write_json(eid, "output/verify.json", v)
     gen = [{"index": c["index"], "kind": "comfy", "seed": characters.scene_seed(1000, 0, c["index"],
                                                                              characters.scene_cards(shots[c["index"]], ep_cards)),
@@ -727,6 +753,12 @@ def st_assemble(ep: dict) -> bool:
     rc = settings["render"]
     engine = (rc.get("engine") or "ffmpeg").lower()
     mc = settings["music"]
+    # 風格卡的設計 tokens：字卡、縮圖與 Remotion 共用同一組配色與節奏
+    card = store.get_style(ep.get("style_id")) or store.get_style() or {}
+    palette = style_tokens.palette_for(card)
+    theme = style_tokens.theme_for(card)
+    if style_tokens.music_gain(card) is not None:  # 卡片明講才覆寫，否則用全域設定
+        mc = {**mc, "gain_db": style_tokens.music_gain(card)}
     sfxc = settings["sfx"]
     sfx_on = bool(sfxc.get("enabled", True))
     sfx_gain = float(sfxc.get("gain_db", -16))
@@ -737,6 +769,7 @@ def st_assemble(ep: dict) -> bool:
     rating = (ep.get("rating") or "general").strip().lower()
     plan, br = sources.start(rating=rating)
     rep = sources.Report()
+    asset_cache.take_stats()  # 從零開始算這一集的快取命中
     for kind in sources.KINDS:
         # the head of the chain is what the owner asked for; anything else used is a fallback
         rep.set_first(kind, (plan.chains.get(kind) or [""])[0])
@@ -902,10 +935,10 @@ def st_assemble(ep: dict) -> bool:
         elif i in clip_bgs:
             sc["_visual"] = "stock"
         elif i in bgs:
-            render.scene_with_bg(sc, size, bgs[i], img, channel, i, n)
+            render.scene_with_bg(sc, size, bgs[i], img, channel, i, n, palette=palette)
             sc["_visual"] = "comfy"
         else:
-            render.slide(sc, size, img, channel, i, n)
+            render.slide(sc, size, img, channel, i, n, palette=palette)
             sc["_visual"] = "slide"
             rep.use("visuals", "slides")
             if rep.wanted("visuals", plan) != "slides":
@@ -920,7 +953,7 @@ def st_assemble(ep: dict) -> bool:
             elif i in bgs:
                 shutil.copy2(bgs[i], rm)
             else:
-                render.plate(sc, size, rm, i)
+                render.plate(sc, size, rm, i, palette=palette)
             rm_imgs.append(rm.name)
         tag = (sc.get("sfx") or "").strip().lower()
         fx = sfx.pick(tag, f"{eid}-{i}") if (sfx_on and tag) else None
@@ -1010,7 +1043,8 @@ def st_assemble(ep: dict) -> bool:
             final = _render_remotion(eid, clips, scr["scenes"], durs, all_cues, size, assets, out / "final.mp4",
                                      bgm, t0, mc, channel, rm_imgs,
                                      videos=[f"s{i:02d}.mp4" if (i in vids or i in clip_bgs) and rc.get("remotion_video", True)
-                                             else "" for i in range(n)])
+                                             else "" for i in range(n)],
+                                     theme=theme)
             final_note = "Remotion"
             store.log(eid, "Remotion 渲染完成")
         except Exception as e:
@@ -1077,6 +1111,14 @@ def st_assemble(ep: dict) -> bool:
                     "music": music_src, "notes": rep.notes,
                     "breaker_open": br.open_sources()}
     v["plan"] = plan.to_dict()
+    cache = asset_cache.take_stats()
+    v["cache"] = cache
+    if cache["hit"]:
+        v["checks"]["生成快取"] = {"ok": True,
+                               "value": f"命中 {cache['hit']} 份、新生成 {cache['miss']} 份，省下 {cache['saved_mb']} MB 重算"}
+    schema_res = _schema_gate(eid, "verify", v, "成片報告")
+    if schema_res is not None:
+        v["schema"] = {"ok": schema_res["ok"], "errors": schema_res["errors"]}
     store.write_json(eid, "output/verify.json", v)
     _write_manifest(eid, ep, rating, gen_log, ep_cards)
     ep = store.get_episode(eid)
@@ -1118,6 +1160,7 @@ def _write_manifest(eid: str, ep: dict, rating: str, gen_log: list[dict], ep_car
                         "seed_base": characters.seed_offset(c)} for c in ep_cards],
         "scenes": gen_log,
     }
+    _schema_gate(eid, "manifest", manifest, "生成履歷")
     store.write_json(eid, "assets/manifest.json", manifest)
 
 
@@ -1171,9 +1214,10 @@ def st_package(ep: dict) -> bool:
     shutil.rmtree(d / "thumbs", ignore_errors=True)
     shutil.rmtree(d / "carousel", ignore_errors=True)
     thumbs = []
+    card_palette = style_tokens.palette_for(store.get_style(ep.get("style_id")) or store.get_style() or {})
     for i, t in enumerate(pk.get("thumbnails", [])[: cfg["thumbnail_count"]]):
         p = render.thumbnail(t.get("main", ""), t.get("sub", ""), t.get("theme", "dark"), i, d / "thumbs" / f"thumb_{i}.jpg",
-                             vertical=ep["format"] == "short")
+                             vertical=ep["format"] == "short", accent_rgb=card_palette[1])
         thumbs.append({**t, "file": str(p.relative_to(store.DATA))})
     pk["thumbnails"] = thumbs
     cards, car = [], [] if restricted else (pk.get("carousel") or [])
@@ -1543,7 +1587,7 @@ def sources_decision(eid: str, notes: str, new_urls: list[str], proceed: bool) -
 
 def script_decision(eid: str, approve: bool, feedback: str, edited: dict | None) -> None:
     if edited:
-        _validate_script(edited)
+        _validate_script(edited, eid)
         store.write_json(eid, "script.json", edited)
         store.log(eid, "使用者直接修改講稿")
     if approve:

@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import comfy, store
+from . import asset_cache, comfy, store
 
 _OVERRIDE = threading.local()
 FPS = 24
@@ -124,10 +124,27 @@ def graph(prompt: str, w: int, h: int, length: int, seed: int) -> dict:
 
 def generate(desc: str, size: tuple[int, int], seconds: float, out: Path, i: int = 0,
              seed: int | None = None) -> Path:
-    """Render one scene clip (mp4 with H3 ambient audio) and save it to `out`."""
+    """Render one scene clip (mp4 with H3 ambient audio) and save it to `out`.
+
+    A pinned seed makes the clip reproducible, so it goes through the content-addressed cache: the
+    same description／seed／recipe on a re-run is copied back instead of another GPU render.
+    """
     c = cfg()
     secs = min(float(c.get("max_seconds") or 6), max(2.0, seconds))
     w, h = dims_for(size, float(c.get("megapixels") or 0.4))
-    g = graph(prompt_for(desc, c.get("style_hint") or "", i), w, h, frames_for(secs),
-              seed if seed is not None else int(time.time()) % 2**31)
-    return comfy.run_graph(g, out, float(c.get("timeout_s") or 1800), "出影片")
+    real_seed = seed if seed is not None else int(time.time()) % 2**31
+    prompt = prompt_for(desc, c.get("style_hint") or "", i)
+    k = asset_cache.key("h3video", c.get("recipe"), c.get("unet"), c.get("clip"), c.get("vae"),
+                        c.get("audio_vae"), c.get("lora"), c.get("lora_strength"), c.get("lora_node"),
+                        c.get("sigmas"), c.get("sampler"), c.get("steps"), c.get("megapixels"),
+                        w, h, frames_for(secs), prompt, real_seed)
+    meta = {"model": c.get("unet") or "", "seed": real_seed, "size": [w, h],
+            "frames": frames_for(secs), "seconds": round(secs, 2)}
+
+    def _run() -> Path:
+        g = graph(prompt, w, h, frames_for(secs), real_seed)
+        return comfy.run_graph(g, out, float(c.get("timeout_s") or 1800), "出影片")
+
+    if seed is None:  # an unpinned seed is effectively stochastic: never cache it
+        return _run()
+    return asset_cache.run("h3video", k, out, _run, meta)

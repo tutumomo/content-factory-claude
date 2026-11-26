@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "output/storyboard.json",
+  "description": "分鏡：使用者在這個閘門決定要不要開始付費配音與渲染。",
+  "type": "object",
+  "required": ["scenes", "est_total"],
+  "properties": {
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["index", "narration"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "headline": {"type": "string"},
+          "narration": {"type": "string"},
+          "est_seconds": {"type": "number", "minimum": 0},
+          "sfx": {"type": "string"},
+          "visual": {"type": "string"},
+          "thumb": {"type": "string"}
+        }
+      }
+    },
+    "est_total": {"type": "number", "minimum": 0},
+    "size": {"type": "array", "items": {"type": "integer"}},
+    "format": {"type": "string"},
+    "created": {"type": "number"}
+  }
+}

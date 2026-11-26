@@ -79,6 +79,10 @@ cp .env.example data/.env && chmod 600 data/.env
 - **標題與說明欄**：套自足標題規則（不點開也知道主體與動作、保留原文類型、不把舊發布寫成今天推出）與答案前置摘要規則（第一句就是可引用的結論），並保留模型／產品／版本號原文。標題候選會附上長度、只有版本號或只有 teaser 的檢查結果。
 - **分鏡閘門**：預設開啟。講稿審完先進分鏡站產 `output/storyboard.json` 與縮圖，你按核准才開始配音與出片；退件會帶一句理由回講稿重排。
 - **畫面變化檢查**：`slideshow_risk_max`（預設 0.7）比對相鄰畫面的灰階差異，靜止比例超過門檻就在「畫面變化」一項標紅，提示這種成片像簡報輪播。
+- **生成資產快取**：ComfyUI 生圖與 H3 生影片的結果以「內容」為鍵存進 `data/cache`（模型檔、取樣參數、尺寸、prompt、seed、工具版本），同一集重跑或改一句講稿時，沒變的畫面直接複製回來、不再燒 GPU。沒有釘住 seed 的呼叫（時間當 seed）一律不快取。上限 `cache.max_gb`（預設 20 GB，超過依最後使用時間淘汰），`cache.enabled=false` 可整支關掉；`GET /api/cache` 看命中統計，`POST /api/cache/clear` 清空。命中數寫在 `verify.json` 的 `cache`。
+- **風格卡設計 tokens**：每張卡除文字外多一組數值（`tokens`：調色盤、字重、轉場與單畫面停留秒數、音樂音量），優先序是模組預設 ← 12 個分類預設 ← 卡片自己的覆寫。同一組 tokens 同時餵給 Pillow 字卡、分鏡縮圖、縮圖與 Remotion，所以換風格卡是真的換配色與節奏，不只是換提示詞。風格頁每張卡會顯示四個色塊與停留秒數。
+- **畫面版型**：講稿每個畫面可指定 `layout`＋`data`，Remotion 成片會改用對應元件——`stat`（單一大數字）、`kpi`（2–4 格指標）、`compare`（左右對照）、`callout`（重點框）、`bar`（長條圖），沒給就用原本的標題＋條列。數字必須來自原文；用 Pillow 字卡時一律走 `default`。
+- **結構驗證**：`brief.json`、`script.json`、`output/storyboard.json`、`assets/manifest.json`、`output/verify.json` 寫入前對照 `app/schemas/*.json` 檢查，問題會指出路徑（例如 `scenes[2].narration: 缺少必填欄位`）。預設只記警告（`pipeline.schema_check`），`pipeline.schema_strict=true` 可改成不通過就讓那一站失敗。
 - **雲端預算閘**：Lyria 這類付費 API 每筆在呼叫前先記帳（`data/cost/ledger.jsonl`）。低於單筆門檻直接放行，超過就讓集數停在「核准花費」等你按，累計超過月上限直接拒絕。核准與用量都是逐集記帳。
 - **內建風格卡**：37 張，分 12 類（科技數碼、新聞快評、知識科普、觀點深度、生活工具、敘事紀實、動畫手繪、極簡圖表、商業廣告、復古懷舊、電影質感、社群短影音）。最早的 5 張在 `app/store.py`（id 與內容不改），其餘在 `app/style_presets.py`，id 規則是 `preset-<類別>-<名稱>`，上線後不改名。新卡多一欄「畫面方向」（`visual`：鏡頭、光線、色調、材質、模板偏好），會跟著風格卡注入提示詞，讓講稿寫每個畫面的 `visual` 與挑 `bigtype|papercut|corkboard|clean` 模板時有依據。舊的 `styles.json` 讀取時會自動補上缺少的內建卡，已改過的內容與使用中的卡不變；集數指定的風格卡不存在時，退回使用中的卡。
 - **參考影片風格分析**：風格頁「從參考影片分析」貼 YouTube／Shorts／Reels 連結（或本機影片路徑），用 yt-dlp 抓下來後量剪點節奏、鏡頭長度分佈與畫面統計，再交給 LLM 寫成風格卡。只做大綱分析，不下載成片保存。分鏡表列出每個鏡頭的實際秒數。
@@ -172,10 +176,14 @@ app/comfy.py     ComfyUI（Krea-2／H3-Image／MOSS／Qwen 2.1）生圖
 app/h3video.py   ComfyUI MiniMax-H3 文生影片（畫面來源＝h3video）
 app/stock.py     實拍素材（Pexels／Pixabay）搜尋、下載、快取、出處
 app/cost.py      雲端 API 記帳與預算閘（單筆門檻＋月上限）
+app/asset_cache.py  生成資產快取（內容定址、LRU、manifest）
+app/style_tokens.py 風格卡的設計 tokens（配色／字重／節奏）與 Remotion theme
+app/schema_check.py 核心 artifact 的 JSON Schema 子集驗證
+app/schemas/      brief／script／storyboard／manifest／verify 的 schema
 app/video_analysis.py  參考影片下載、剪點節奏與畫面統計
 app/video.py     Remotion 渲染：組 props、呼叫 remotion CLI
 app/render.py    畫面、縮圖、輪播圖卡
-remotion/        Remotion 專案（Episode 組合：動畫排版與字幕）
+remotion/        Remotion 專案（Episode 組合＋components/ 的資料視覺元件）
 static/          網頁介面
 data/            頻道定位、設定、品味紀錄、雷達、每一集的檔案
 .env.example     環境變數範本（複製到 data/.env 使用）

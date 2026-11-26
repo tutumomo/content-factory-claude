@@ -65,9 +65,15 @@ def _captions(cues: list[dict], fps: int) -> list[dict]:
 
 def build_props(scenes: list[dict], cues: list[dict], size: tuple[int, int], durations: list[float],
                 accent: str = "#ffd166", channel: str = "", fps: int = 30,
-                imgs: list[str] | None = None, videos: list[str] | None = None) -> dict:
+                imgs: list[str] | None = None, videos: list[str] | None = None,
+                theme: dict | None = None) -> dict:
     """`videos[i]` (file name in the assets dir, "" = none) plays under scene i instead of the still;
-    the still stays as the poster and the fallback."""
+    the still stays as the poster and the fallback.
+
+    `theme` is the episode's style-card tokens (`style_tokens.theme_for`): palette, weights and
+    motion timings. A scene's `layout`/`data` pick a richer component (stat card, KPI grid,
+    comparison, callout, bar chart); without them the composition draws headline + bullets.
+    """
     out = []
     for i, sc in enumerate(scenes):
         dur = max(1.0, float(durations[i]))
@@ -78,10 +84,12 @@ def build_props(scenes: list[dict], cues: list[dict], size: tuple[int, int], dur
             "bullets": (sc.get("bullets") or [])[:3],
             "frames": max(1, int(round(dur * fps))),
             "kenBurns": "in" if i % 2 == 0 else "out",
+            "layout": sc.get("layout") or "default",
+            "data": sc.get("data") if isinstance(sc.get("data"), dict) else {},
         })
     caps = _captions(cues, fps)
     return {"width": size[0], "height": size[1], "fps": fps, "accent": accent,
-            "channel": channel, "scenes": out, "captions": caps}
+            "channel": channel, "scenes": out, "captions": caps, "theme": theme or {}}
 
 
 def render(assets: Path, props: dict, out: Path, timeout: int = 3600) -> Path:

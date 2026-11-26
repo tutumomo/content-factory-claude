@@ -17,11 +17,13 @@ NEW_CATEGORIES = ["敘事紀實", "動畫手繪", "極簡圖表", "商業廣告"
 
 
 def _card(id_: str, name: str, icon: str, category: str, *, summary: str, tone: str, opening: str,
-          structure: str, pacing: str, words: list[str], avoid: list[str], visual: str) -> dict[str, Any]:
+          structure: str, pacing: str, words: list[str], avoid: list[str], visual: str,
+          tokens: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "id": id_, "name": name, "icon": icon, "category": category,
         "summary": summary, "tone": tone, "opening": opening, "structure": structure, "pacing": pacing,
         "words": words, "avoid": avoid, "visual": visual,
+        "tokens": dict(tokens) if tokens else {},   # 空 = 用分類預設（style_tokens.CATEGORY_TOKENS）
         "preset": True, "source": "內建預設",
     }
 

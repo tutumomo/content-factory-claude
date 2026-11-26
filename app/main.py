@@ -14,7 +14,8 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import characters, comfy, cost, env, llm, media, music, pipeline, prompts, sfx, sources, stock, stock_audio, store, suggest, video, video_analysis, watch, youtube
+from . import (asset_cache, characters, comfy, cost, env, llm, media, music, pipeline, prompts, sfx, sources, stock,
+               stock_audio, store, style_tokens, suggest, video, video_analysis, watch, youtube)
 from . import health as service_health
 
 app = FastAPI(title="內容工廠")
@@ -333,9 +334,21 @@ def nsfw_resume():
 @app.get("/api/styles")
 def list_styles():
     data = store.get_styles()
-    if not store.nsfw_enabled():
-        data = {**data, "items": [c for c in data["items"] if not c.get("nsfw")]}
-    return data
+    items = data["items"] if store.nsfw_enabled() else [c for c in data["items"] if not c.get("nsfw")]
+    # theme = 卡片文字以外的設計 tokens（調色盤、字重、動態節奏），畫面端與 UI 預覽共用
+    items = [{**c, "theme": style_tokens.theme_for(c)} for c in items]
+    return {**data, "items": items}
+
+
+@app.get("/api/cache")
+def cache_stats():
+    return asset_cache.stats()
+
+
+@app.post("/api/cache/clear")
+def cache_clear(body: dict | None = Body(default=None)):
+    ns = str((body or {}).get("namespace") or "").strip() or None
+    return {"removed": asset_cache.clear(ns), **asset_cache.stats()}
 
 
 # ---------- character cards ----------

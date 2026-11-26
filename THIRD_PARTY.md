@@ -1,5 +1,21 @@
 # 第三方授權與改寫說明
 
+## OpenMontage（僅參考設計，未使用其程式碼）
+
+- 來源：<https://github.com/tutumomo/OpenMontage>
+- 授權：**GNU AGPL-3.0**
+- 使用範圍：**只參考設計概念，沒有複製任何程式碼、YAML playbook、提示詞或 Remotion 元件**。
+  AGPL 具傳染性（含以網路服務提供），因此本專案對應功能一律自行重寫，行為與資料格式都依本專案需求重新設計。
+
+| OpenMontage 概念 | 本專案位置 | 重寫方式 |
+|---|---|---|
+| 內容定址資產快取（`lib/asset_cache.py`） | `app/asset_cache.py` | 自行設計 key（工具身分＋模型＋取樣參數＋尺寸＋prompt＋seed＋版本）、JSONL manifest 原子改寫、LRU 上限；改為預設開啟、目錄在 `data/cache`。 |
+| 風格 playbook 的機器可讀 tokens（`styles/*.yaml`） | `app/style_tokens.py`、`app/store.py` 的卡片 `tokens` 欄位 | 只取「調色盤／字重／動態節奏／音樂音量」四類，改成 12 個分類預設＋卡片覆寫的三層合併，並套用到 Pillow 字卡、縮圖與 Remotion。 |
+| Remotion 元件庫（`remotion-composer/src/components/`） | `remotion/src/components/` | 自行實作 StatCard／KPIGrid／ComparisonCard／CalloutBox／BarChart（純 div，無圖表套件），資料來自 `script.json` 的 `layout`／`data`。 |
+| artifact JSON schema（`schemas/artifacts/`） | `app/schema_check.py`、`app/schemas/*.json` | 只挑 5 個核心 artifact，自寫 JSON-Schema 子集驗證器（不引入 `jsonschema`），預設警告、可切換為阻擋。 |
+
+評估全文見 `docs/ASSESS-OPENMONTAGE-20261126.md`。
+
 ## AIHOT
 
 - 來源：<https://github.com/KKKKhazix/AIHOT>

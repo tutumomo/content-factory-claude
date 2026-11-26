@@ -1,5 +1,7 @@
 import React from "react";
 import {AbsoluteFill, Img, OffthreadVideo, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig} from "remotion";
+import {BarChart, CalloutBox, ComparisonCard, KPIGrid, StatCard, resolveTheme} from "./components";
+import type {Theme} from "./components";
 
 export type Scene = {
   img: string;
@@ -8,6 +10,9 @@ export type Scene = {
   bullets: string[];
   frames: number;
   kenBurns?: "in" | "out";
+  /** default = 標題＋條列；其餘由 components/ 的元件畫（來源：script.json 的 layout／data） */
+  layout?: string;
+  data?: Record<string, any>;
 };
 
 export type Caption = {from: number; to: number; text: string};
@@ -20,15 +25,37 @@ export type EpisodeProps = {
   channel?: string;
   scenes: Scene[];
   captions: Caption[];
+  /** 風格卡的設計 tokens（app/style_tokens.theme_for）；沒有就退回預設值 */
+  theme?: Partial<Theme>;
 };
 
 const ease = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
 
-const SceneLayer: React.FC<{scene: Scene; index: number; accent: string; vertical: boolean}> = ({
+/** 依 layout 挑一個資料視覺元件；未知的 layout 當成 default。 */
+const CardSwitch: React.FC<{layout: string; data: Record<string, any>; theme: Theme; delay: number}> = ({
+  layout,
+  data,
+  theme,
+  delay,
+}) => {
+  const d = data as any;
+  if (layout === "stat") return <StatCard data={d} theme={theme} delay={delay} />;
+  if (layout === "kpi") return <KPIGrid data={d} theme={theme} delay={delay} />;
+  if (layout === "compare") return <ComparisonCard data={d} theme={theme} delay={delay} />;
+  if (layout === "callout") return <CalloutBox data={d} theme={theme} delay={delay} />;
+  if (layout === "bar") return <BarChart data={d} theme={theme} delay={delay} />;
+  return null;
+};
+
+const hasCard = (scene: Scene) =>
+  !!scene.layout && scene.layout !== "default" && !!scene.data && Object.keys(scene.data || {}).length > 0;
+
+const SceneLayer: React.FC<{scene: Scene; index: number; accent: string; vertical: boolean; theme: Theme}> = ({
   scene,
   index,
   accent,
   vertical,
+  theme,
 }) => {
   const frame = useCurrentFrame();
   const {fps, width} = useVideoConfig();
@@ -49,7 +76,7 @@ const SceneLayer: React.FC<{scene: Scene; index: number; accent: string; vertica
   const pad = Math.round(width * (vertical ? 0.075 : 0.06));
 
   return (
-    <AbsoluteFill style={{opacity, backgroundColor: "#0b0d12"}}>
+    <AbsoluteFill style={{opacity, backgroundColor: theme.bg}}>
       <AbsoluteFill style={{transform: `scale(${zoom}) translateX(${drift}%)`}}>
         {scene.video ? (
           <OffthreadVideo muted src={staticFile(scene.video)} style={{width: "100%", height: "100%", objectFit: "cover"}} />
@@ -104,7 +131,15 @@ const SceneLayer: React.FC<{scene: Scene; index: number; accent: string; vertica
           {scene.headline}
         </div>
         <div style={{marginTop: Math.round(width * 0.03)}}>
-          {scene.bullets.map((b, i) => {
+          {hasCard(scene) ? (
+            <CardSwitch
+              layout={scene.layout || "default"}
+              data={scene.data || {}}
+              theme={theme}
+              delay={Math.round(fps * 0.4)}
+            />
+          ) : (
+            scene.bullets.map((b, i) => {
             const t = spring({
               frame: frame - Math.round(fps * (0.45 + i * 0.18)),
               fps,
@@ -145,7 +180,8 @@ const SceneLayer: React.FC<{scene: Scene; index: number; accent: string; vertica
                 </div>
               </div>
             );
-          })}
+            })
+          )}
         </div>
       </div>
     </AbsoluteFill>
@@ -201,9 +237,12 @@ const Captions: React.FC<{captions: Caption[]}> = ({captions}) => {
   );
 };
 
-export const Episode: React.FC<EpisodeProps> = ({scenes, captions, accent = "#ffd166", channel = "", width}) => {
+export const Episode: React.FC<EpisodeProps> = ({scenes, captions, accent = "#ffd166", channel = "", width, theme}) => {
   const {height, fps} = useVideoConfig();
   const vertical = height > width;
+  // 風格卡 tokens 優先：有 theme 就用它的主色與底色，沒有才用舊的 accent 參數
+  const th = resolveTheme(theme);
+  const acc = (theme && theme.accent) || accent;
   let from = 0;
   const placed = scenes.map((s) => {
     const at = from;
@@ -213,15 +252,15 @@ export const Episode: React.FC<EpisodeProps> = ({scenes, captions, accent = "#ff
   const last = Math.max(1, from);
   const bar = interpolate(useCurrentFrame(), [0, last], [0, 1], {extrapolateRight: "clamp"});
   return (
-    <AbsoluteFill style={{backgroundColor: "#0b0d12"}}>
+    <AbsoluteFill style={{backgroundColor: th.bg}}>
       {placed.map((s, i) => (
         <Sequence key={i} from={s.at} durationInFrames={Math.max(1, s.frames)}>
-          <SceneLayer scene={s} index={i} accent={accent} vertical={vertical} />
+          <SceneLayer scene={s} index={i} accent={acc} vertical={vertical} theme={th} />
         </Sequence>
       ))}
       <Captions captions={captions} />
       <div style={{position: "absolute", left: 0, right: 0, bottom: 0, height: 6, background: "rgba(255,255,255,0.12)"}}>
-        <div style={{width: `${bar * 100}%`, height: "100%", background: accent}} />
+        <div style={{width: `${bar * 100}%`, height: "100%", background: acc}} />
       </div>
       {channel ? (
         <div

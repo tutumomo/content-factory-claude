@@ -89,6 +89,10 @@ export async function viewStyle(main) {
               ${active ? `<span class="pill accent">使用中</span>` : ""}
             </div>
             <div style="font-size:13px">${esc(s.summary || s.tone)}</div>
+            ${s.theme ? `<div class="style-tokens" title="設計 tokens：配色與節奏（字卡、縮圖、Remotion 共用）">
+              ${["bg", "ink", "accent", "accent2"].map((k) => `<span class="style-swatch" style="background:${esc(s.theme[k])}"></span>`).join("")}
+              <span class="muted" style="font-size:11px">單畫面 ${s.theme.minHoldSec}–${s.theme.maxHoldSec} 秒・轉場 ${s.theme.transitionSec} 秒</span>
+            </div>` : ""}
             ${s.opening ? `<div class="muted" style="font-size:12px"><b>開頭：</b>${esc(s.opening)}</div>` : ""}
             ${s.visual ? `<div class="muted" style="font-size:12px"><b>畫面：</b>${esc(s.visual)}</div>` : ""}
             <div class="style-tags">

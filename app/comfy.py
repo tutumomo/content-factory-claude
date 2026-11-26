@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from . import store
+from . import asset_cache, store
 
 _OVERRIDE = threading.local()
 
@@ -184,9 +184,25 @@ def _graph(prompt: str, w: int, h: int, seed: int) -> dict:
 
 
 def generate(prompt: str, size: tuple[int, int], out: Path, seed: int | None = None) -> Path:
-    """Run one text-to-image job and save the result to `out`."""
-    graph = _graph(prompt, size[0], size[1], seed if seed is not None else int(time.time()) % 2**31)
-    return run_graph(graph, out, float(cfg().get("timeout_s") or 600), "出圖")
+    """Run one text-to-image job and save the result to `out`.
+
+    With a pinned seed the output is deterministic, so the result goes through the content-addressed
+    cache: the same prompt／model／seed on a re-run is copied back instead of re-sampling the GPU.
+    """
+    real_seed = seed if seed is not None else int(time.time()) % 2**31
+    c = cfg()
+    k = asset_cache.key("comfy", c.get("unet"), c.get("clip"), c.get("vae"), c.get("encode"), c.get("lora"),
+                        c.get("lora_strength"), c.get("steps"), c.get("cfg"), c.get("sampler"), c.get("negative"),
+                        size[0], size[1], prompt, real_seed)
+    meta = {"model": c.get("unet") or "", "seed": real_seed, "size": list(size), "steps": c.get("steps")}
+
+    def _run() -> Path:
+        graph = _graph(prompt, size[0], size[1], real_seed)
+        return run_graph(graph, out, float(c.get("timeout_s") or 600), "出圖")
+
+    if seed is None:  # an unpinned seed is effectively stochastic: never cache it
+        return _run()
+    return asset_cache.run("comfy", k, out, _run, meta)
 
 
 def run_graph(graph: dict, out: Path, tmo: float, what: str = "出圖") -> Path:
