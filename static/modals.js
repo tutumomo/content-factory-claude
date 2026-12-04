@@ -652,6 +652,12 @@ export async function openNewEpisodeModal(prefill = {}) {
   const modeLabel = meta.mode_label || {};
   const maxRating = meta.max_rating || "general";
   const ratingAllowed = (r) => ratings.indexOf(r) <= ratings.indexOf(maxRating);
+  // the topic may read as more than the channel may create; say so instead of silently filing it lower
+  let judged = guess?.rating || "general";
+  const capNote = () => {
+    if (ratingAllowed(judged)) return "";
+    return `<span style="color:var(--bad,#c0392b)">題目判為「${esc(ratingLabel[judged] || judged)}」，但目前分級上限只到「${esc(ratingLabel[maxRating] || maxRating)}」，所以成人向風格卡不會出現。要兩個都開：NSFW 開關打開，加上「風格」頁的頻道「分級上限」調高，然後重開這個視窗。</span>`;
+  };
 
   openModal({
     title: "做一支新的",
@@ -744,7 +750,8 @@ export async function openNewEpisodeModal(prefill = {}) {
         else if (form === "audiobook") bits.push("MP3 小說：出文字稿＋mp3，不渲染影片。");
         else if (form === "gallery") bits.push("圖片集：一張圖一段圖說，不配音也不合成影片。");
         else if (form === "talk") bits.push("話題評論：口播＋字卡，會出影片與文字稿。");
-        box.innerHTML = bits.join("　");
+        const cap = capNote();
+        box.innerHTML = [cap, bits.join("　")].filter(Boolean).join("<br>");
       };
       $("#ne-mode", root).onchange = ratingNote;
       $("#ne-rating", root).onchange = ratingNote;
@@ -763,6 +770,7 @@ export async function openNewEpisodeModal(prefill = {}) {
         q2.set("deep", "1");
         api("/api/suggest?" + q2.toString()).then((deep) => {
           if (!deep || !root.isConnected) return;
+          if (deep.rating) judged = deep.rating;
           const el = (sel) => $(sel, root);
           if (deep.format && untouched("#ne-format", "format")) el("#ne-format").value = deep.format === "long" ? "long" : "short";
           if (deep.mode && untouched("#ne-mode", "mode")) pick("#ne-mode", deep.mode);
@@ -776,25 +784,31 @@ export async function openNewEpisodeModal(prefill = {}) {
           if (deep.by === "model") toast("agent 已依題目調整設定");
         }).catch(() => { /* the rules' answer is already on screen */ });
       }
-      // Opened without a topic (the ＋新集數 button): suggest once the topic is worth judging.
+      // Opened without a topic (the ＋新集數 button): judge again at every pause in typing, so words
+      // added later (e.g. an adult keyword) still count. Fields the owner changed by hand stay put.
       if (!hasTopic) {
         let timer = null;
-        let done = false;
+        let seq = 0;
+        const byHand = new Set();
+        for (const sel of ["#ne-format", "#ne-mode", "#ne-rating", "#ne-form", "#ne-style"]) {
+          $(sel, root).addEventListener("change", () => byHand.add(sel));
+        }
         $("#ne-topic", root).oninput = (e) => {
           clearTimeout(timer);
           const text = e.target.value.trim();
-          if (done || text.length < 4) return;
+          if (text.length < 4) return;
           timer = setTimeout(async () => {
-            done = true;
+            const mine = ++seq;
             try {
               const q3 = new URLSearchParams({ topic: text, notes: $("#ne-notes", root).value });
               const deep = await api("/api/suggest?" + q3.toString());
-              if (!root.isConnected) return;
+              if (!root.isConnected || mine !== seq) return;   // a newer pause already asked
               const set = (sel, val) => {
                 const el = $(sel, root);
-                if (!el || !val) return;
+                if (!el || !val || byHand.has(sel)) return;
                 if ([...el.options].some((o) => o.value === val)) el.value = val;
               };
+              judged = deep.rating || "general";
               set("#ne-format", deep.format);
               set("#ne-mode", deep.mode);
               set("#ne-rating", deep.rating);
