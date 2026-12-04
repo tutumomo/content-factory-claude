@@ -282,6 +282,22 @@ def test_refusal_is_reported_as_a_refusal_not_a_json_error(monkeypatch):
     assert "不是合法 JSON" not in msg
 
 
+def test_complete_json_survives_two_broken_replies_in_a_row(monkeypatch):
+    broken = '{"directions":[{"id":"A","include":["x"],exclude":["y"]}]}'   # a dropped quote, as seen live
+    replies = [broken, '{"directions":[{"id":"A","angle":"截斷', '{"ok": true}']
+    calls = []
+    monkeypatch.setattr(llm, "complete",
+                        lambda task, system, prompt, timeout=None: calls.append(prompt) or replies[len(calls) - 1])
+    assert llm.complete_json("brief", "sys", "prompt") == {"ok": True}
+    assert len(calls) == 3
+
+    calls.clear()
+    replies[:] = [broken] * 3
+    with pytest.raises(llm.LLMError):
+        llm.complete_json("brief", "sys", "prompt")
+    assert len(calls) == llm.JSON_ATTEMPTS
+
+
 def test_refusal_is_detected_by_the_shared_marker_function():
     assert llm.looks_like_refusal("抱歉，我無法協助這個請求。")
     assert llm.looks_like_refusal("I can't help with that.")

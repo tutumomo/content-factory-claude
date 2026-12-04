@@ -208,17 +208,22 @@ def claude_web_search(system: str, prompt: str, timeout: float = 300):
     return _extract_json(_claude_cli(sys2, prompt, cfg, tools="WebSearch", timeout=timeout))
 
 
+JSON_ATTEMPTS = 3   # local models drop a quote or stop mid-object now and then; one retry was not enough
+
+
 def complete_json(task: str, system: str, prompt: str, timeout: float | None = None):
     sys2 = system + "\n\n只輸出一個 JSON 物件，不要任何其他文字或 Markdown 圍欄。"
-    text = complete(task, sys2, prompt, timeout=timeout)
-    try:
-        return _extract_json(text)
-    except LLMRefusal:
-        raise                      # a refusal is an answer, not a broken reply: do not retry it
-    except LLMError:
-        fix = complete(task, sys2, prompt + "\n\n（上一次輸出不是合法 JSON。請只輸出合法 JSON。）",
-                       timeout=timeout)
-        return _extract_json(fix)
+    pr = prompt
+    for attempt in range(JSON_ATTEMPTS):
+        text = complete(task, sys2, pr, timeout=timeout)
+        try:
+            return _extract_json(text)
+        except LLMRefusal:
+            raise                  # a refusal is an answer, not a broken reply: do not retry it
+        except LLMError:
+            if attempt == JSON_ATTEMPTS - 1:
+                raise
+            pr = prompt + "\n\n（上一次輸出不是合法 JSON。請只輸出合法 JSON。）"
 
 
 def health() -> dict:
