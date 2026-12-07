@@ -518,9 +518,25 @@ class Narrator:
         self.total_chars = total_chars
         self.used_chars = 0
         self._tried: set[str] = set()
+        # BreezeTTS 2 voice-design anchoring: first chunk designs the voice from `instruct`, then
+        # subsequent chunks in the same episode lock onto that WAV + transcript so the voice stays fixed.
+        self._breeze_anchor: dict | None = None
 
     def usable(self) -> bool:
         return bool(self.cur)
+
+    def _should_anchor_breeze(self, src: str) -> tuple[bool, dict]:
+        if src != "audiocpp":
+            return False, {}
+        tts_cfg = store.get_settings().get("tts") or {}
+        if not tts_cfg.get("breeze_anchor_voice", True):
+            return False, tts_cfg
+        mdl = (tts_cfg.get("model") or "").strip()
+        if not (media.is_breeze_model(mdl) and media.is_voice_design_model(mdl)):
+            return False, tts_cfg
+        if (tts_cfg.get("voice_ref") or "").strip():
+            return False, tts_cfg
+        return True, tts_cfg
 
     def _paid(self, src: str) -> tuple[bool, str]:
         """Gemini is paid: decide once per episode, and never wait for an approval."""
@@ -544,6 +560,7 @@ class Narrator:
 
     def say(self, text: str, out, emotion: str = ""):
         """Synthesise one chunk to `out`; falls through the chain and stays on the new source."""
+        from pathlib import Path as _Path
         from . import media
         errors = []
         tries: dict[str, int] = {}
@@ -559,8 +576,10 @@ class Narrator:
                     errors.append(f"{LABEL[src]}：{why}")
                     self.order.remove(src)
                     continue
+            anchor_on, tts_cfg = self._should_anchor_breeze(src)
+            override = self._breeze_anchor if (anchor_on and self._breeze_anchor) else None
             try:
-                p = media.tts_with(src, text, out, emotion=emotion)
+                p = media.tts_with(src, text, out, emotion=emotion, cfg_override=override)
             except media.MediaError as e:
                 tries[src] = tries.get(src, 0) + 1
                 errors.append(f"{LABEL[src]}：{e}")
@@ -573,6 +592,12 @@ class Narrator:
                 continue
             self.br.success(src)
             self.used_chars += len(text)
+            if anchor_on and self._breeze_anchor is None:
+                anchor_path = _Path(p).resolve()
+                ref_txt = media.tts_input_text(tts_cfg, text).strip()
+                if anchor_path.exists() and ref_txt:
+                    self._breeze_anchor = {"voice_ref": str(anchor_path), "reference_text": ref_txt}
+                    self.log(self.eid, f"配音：BreezeTTS 2 已鎖定首段音色（{anchor_path.name}），後續段落沿用同一聲線")
             if PAID.get(src) == "voice":
                 model = ((store.get_settings().get("tts") or {}).get("gemini_model")
                          or "gemini-2.5-flash-preview-tts").strip()

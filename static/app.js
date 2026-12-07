@@ -1,6 +1,6 @@
 // v=20261125g busts the browser module cache after UI changes
 import { $, $$, api, applyNavLayout, esc, getNavLayout, state, toast } from "./lib.js?v=20261125g";
-import { openNewEpisodeModal, openSettingsModal } from "./modals.js?v=20261204a";
+import { openNewEpisodeModal, openSettingsModal } from "./modals.js?v=20261208a";
 import { viewContent } from "./views/content.js?v=20261125g";
 import { viewEpisode } from "./views/episode.js?v=20261126a";
 import { viewIdeas } from "./views/ideas.js?v=20261126b";

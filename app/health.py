@@ -59,6 +59,8 @@ def _probe_audiocpp() -> dict:
     detail = f"模型 {h.get('model') or '—'} 就緒"
     if h.get("needs_voice_ref"):
         return {"ok": True, "detail": detail, "hint": "這個模型需要參考聲音，請到設定頁選一個"}
+    if h.get("reference_text_missing"):
+        return {"ok": True, "detail": detail, "hint": "BreezeTTS 2 聲音複製需要參考音檔逐字稿，若伺服器 prompt_text 未填，請到設定頁填寫 reference_text"}
     return {"ok": True, "detail": detail}
 
 

@@ -77,16 +77,62 @@ export async function openSettingsModal() {
         <div id="t-test-player" style="margin-top:8px"></div>
         <div class="muted" style="margin-top:4px">測試發音用上面表單目前的設定合成一句「這是參考聲音測試」，不會存進任何一集。</div>
         <div class="row" style="margin-top:4px"><button type="button" class="btn" id="t-models-refresh">重新讀取模型清單</button><span class="muted" id="t-models-out"></span><span class="muted">清單來自 audio.cpp 已下載的語音模型</span></div>
-        <label>語氣指示</label>
+        <label>語氣／音色指示（Qwen3／BreezeTTS 2 用；BreezeTTS 2 聲音設計直接靠這欄決定音色）</label>
         <input id="t-instruct" value="${esc(s.tts.instruct)}">
-        <label>參考音檔路徑（單一檔案，優先於上面的聲音；通常留空，用上面的聲音清單就好）</label>
+        <label>參考音檔路徑（單一檔案，優先於上面的聲音；套用下方設計音色會自動填入）</label>
         <input id="t-voice_ref" value="${esc(s.tts.voice_ref || "")}" placeholder="/home/altos/…/ref.wav">
+        <div class="row" style="align-items:flex-end;gap:8px">
+          <div class="grow">
+            <label>參考音檔逐字稿（<code>reference_text</code>；BreezeTTS 2 聲音複製必填）</label>
+            <input id="t-reference_text" value="${esc(s.tts.reference_text || "")}" placeholder="與參考音檔內容相符的逐字稿；選音色庫且檔名即逐字稿可按右側一鍵帶入">
+          </div>
+          <button type="button" class="btn" id="t-reftext-from-voice" style="margin-bottom:8px;white-space:nowrap">用聲音名稱填入</button>
+        </div>
         <div class="grid-2">
           <div><label>情緒示範文字（index-tts2.5 用）</label><input id="t-emotion" value="${esc(s.tts.emotion || "")}"></div>
           <div><label>情緒強度 0–1</label><input id="t-emotion_alpha" type="number" min="0" max="1" step="0.1" value="${s.tts.emotion_alpha ?? 1}"></div>
         </div>
         <label style="margin-top:0"><input type="checkbox" id="t-convert_simplified" style="width:auto;margin-right:6px" ${s.tts?.convert_simplified !== false ? "checked" : ""}> 送 TTS 前先把繁體轉簡體字形（audio.cpp 讀繁體字常出錯；只換字形不換用詞，記憶體不會變內存；字幕仍用原文）</label>
-        <label style="margin-top:0"><input type="checkbox" id="t-per_scene_emotion" style="width:auto;margin-right:6px" ${s.tts?.per_scene_emotion ? "checked" : ""}> 每段套用講稿情緒（qwen3 的語氣指令會讓聲音聽起來像換人，想固定同一個聲音就關掉）</label>
+        <label style="margin-top:0"><input type="checkbox" id="t-per_scene_emotion" style="width:auto;margin-right:6px" ${s.tts?.per_scene_emotion ? "checked" : ""}> 每段套用講稿情緒（Qwen3／BreezeTTS 2 會併入語氣指示，可能影響音色穩定；想固定同一聲線就關掉）</label>
+        <details id="t-breeze-params" style="margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px" ${String(s.tts.model || "").toLowerCase().includes("breeze") ? "open" : ""}>
+          <summary style="cursor:pointer;font-weight:600">BreezeTTS 2 參數（聲音設計／文本轉語音）</summary>
+          <div style="margin-top:8px">
+            <label style="margin-top:0"><input type="checkbox" id="t-breeze_anchor_voice" style="width:auto;margin-right:6px" ${s.tts?.breeze_anchor_voice !== false ? "checked" : ""}> 聲音設計多段配音時，自動用首段音檔＋逐字稿鎖定後續段落音色（避免整集音色飄移）</label>
+            <div class="grid-2">
+              <div><label>CFG 強度（guidance_scale，預設 1.0；&gt;1 更貼合描述）</label><input id="t-breeze_guidance_scale" type="number" min="0" max="5" step="0.1" value="${s.tts?.breeze_guidance_scale ?? 1.0}"></div>
+              <div><label>種子（seed，≥0 固定，-1 隨機）</label><input id="t-breeze_seed" type="number" min="-1" step="1" value="${s.tts?.breeze_seed ?? 0}"></div>
+              <div><label>Backbone 溫度（temperature，預設 0.9）</label><input id="t-breeze_temperature" type="number" min="0.05" max="2" step="0.05" value="${s.tts?.breeze_temperature ?? 0.9}"></div>
+              <div><label>Depth 溫度（depth_temperature，預設 0.9）</label><input id="t-breeze_depth_temperature" type="number" min="0.05" max="2" step="0.05" value="${s.tts?.breeze_depth_temperature ?? 0.9}"></div>
+              <div><label>Top-K（預設 50，≤0 停用）</label><input id="t-breeze_top_k" type="number" min="0" step="1" value="${s.tts?.breeze_top_k ?? 50}"></div>
+              <div><label>Top-P（預設 1.0，≥1 停用）</label><input id="t-breeze_top_p" type="number" min="0.05" max="1" step="0.05" value="${s.tts?.breeze_top_p ?? 1.0}"></div>
+              <div><label>最大聲學 frame（max_tokens，預設 1500）</label><input id="t-breeze_max_tokens" type="number" min="100" max="6000" step="100" value="${s.tts?.breeze_max_tokens ?? 1500}"></div>
+            </div>
+          </div>
+        </details>
+        <div class="card" id="t-design-studio" style="margin:10px 0">
+          <div style="font-weight:600;margin-bottom:4px">BreezeTTS 2 聲音設計工作室</div>
+          <div class="muted" style="margin-bottom:8px">用文字描述想要的聲音特質，直接生成試聽；滿意後存成專案參考音色（連同逐字稿），即可固定用於整集配音或任何聲音複製模型。</div>
+          <label>聲音描述（中英文皆可）</label>
+          <input id="t-design-instruct" value="${esc(s.tts.instruct || "")}" placeholder="例如：溫暖沉穩的中文科技男主播，語速自然清晰，播客錄音室質感">
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0 8px">
+            <button type="button" class="btn" data-dpreset="溫暖沉穩的中文男主持人，語速自然清晰，錄音室質感">沉穩男主播</button>
+            <button type="button" class="btn" data-dpreset="溫柔知性的中文女旁白，吐字清楚、節奏從容親切">知性女旁白</button>
+            <button type="button" class="btn" data-dpreset="有精神的年輕中文科技解說員，節奏俐落帶點好奇感">爽朗科技解說</button>
+            <button type="button" class="btn" data-dpreset="A warm male documentary narrator with calm pacing and studio clarity.">英文紀錄片旁白</button>
+          </div>
+          <label>試聽範例句子（儲存後會作為該音色的 reference_text）</label>
+          <input id="t-design-sample" value="歡迎來到今天的節目，接下來我們用幾分鐘把重點一次講清楚。">
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="btn primary" id="t-design-run">設計並試聽聲音</button>
+            <span class="muted" id="t-design-out"></span>
+          </div>
+          <div id="t-design-player" style="margin-top:8px"></div>
+          <div id="t-design-save-row" class="row" style="margin-top:8px;display:none">
+            <input id="t-design-name" class="grow" placeholder="幫這個音色取個名字，例如：沉穩科技男聲">
+            <button type="button" class="btn" id="t-design-save">儲存為參考音色</button>
+          </div>
+          <div id="t-designed-list" style="margin-top:10px"><span class="muted">讀取已儲存的設計音色…</span></div>
+        </div>
         <label>字幕對齊模型 id（留空改用字數估算）</label>
         <input id="t-align_model" value="${esc(s.tts.align_model)}">
       </div>
@@ -315,12 +361,16 @@ export async function openSettingsModal() {
           }
           s.llm.timeout_s = Math.max(30, +($("#s-timeout_s", root).value || 1800));
           s.llm.suggest_timeout_s = Math.max(15, +($("#s-suggest_timeout_s", root).value || 180));
-          for (const k of ["base_url", "model", "voice", "instruct", "voice_ref", "emotion"]) {
+          for (const k of ["base_url", "model", "voice", "instruct", "voice_ref", "reference_text", "emotion", "align_model"]) {
             s.tts[k] = $(`#t-${k}`, root).value;
           }
           s.tts.emotion_alpha = +$("#t-emotion_alpha", root).value;
           s.tts.per_scene_emotion = $("#t-per_scene_emotion", root).checked;
           s.tts.convert_simplified = $("#t-convert_simplified", root).checked;
+          s.tts.breeze_anchor_voice = $("#t-breeze_anchor_voice", root).checked;
+          for (const k of ["breeze_guidance_scale", "breeze_temperature", "breeze_depth_temperature", "breeze_top_k", "breeze_top_p", "breeze_seed", "breeze_max_tokens"]) {
+            s.tts[k] = +$(`#t-${k}`, root).value;
+          }
           s.youtube = { ...(s.youtube || {}), client_file: $("#y-client_file", root).value,
             privacy: $("#y-privacy", root).value, category_id: $("#y-category_id", root).value,
             made_for_kids: $("#y-made_for_kids", root).checked, cookies_file: $("#y-cookies_file", root).value.trim() };
@@ -416,6 +466,7 @@ export async function openSettingsModal() {
         setupYouTubePane(root, s, collect);
         setupTtsModels(root, s);
         setupVoicePicker(root, s, collect);
+        setupVoiceDesignStudio(root, s, collect);
         setupVisualPane(root, s, collect);
         api("/api/cost").then((c) => {
           const el = $("#p-cost-spent", root);
@@ -508,22 +559,38 @@ function setupVoicePicker(root, s, collect) {
   const load = async () => {
     const keep = sel.value || s.tts?.voice || "";
     const model = (tsel?.value || s.tts.model || "").trim();
+    const breezeDetails = $("#t-breeze-params", root);
+    if (breezeDetails && model.toLowerCase().includes("breeze")) breezeDetails.open = true;
     out.textContent = "讀取聲音清單…";
     try {
       const base = $("#t-base_url", root)?.value || s.tts.base_url;
       const res = await api(`/api/tts/voices?model=${encodeURIComponent(model)}&base_url=${encodeURIComponent(base)}`);
       const voices = res.voices || [];
-      sel.innerHTML = `<option value="" ${keep ? "" : "selected"}>（模型預設）</option>`
+      const kind = res.kind || "library";
+      const isBreeze = (res.family || "") === "breeze_tts" || model.toLowerCase().includes("breeze");
+      if (breezeDetails && isBreeze) breezeDetails.open = true;
+      sel.innerHTML = `<option value="" ${keep ? "" : "selected"}>${kind === "design" ? "（聲音設計模式，免選參考音色）" : "（模型預設）"}</option>`
         + voices.map((v) => `<option value="${esc(v)}" ${v === keep ? "selected" : ""}>${esc(v)}</option>`).join("");
-      if (keep && !voices.includes(keep)) {
+      if (keep && kind !== "design" && !voices.includes(keep)) {
         sel.insertAdjacentHTML("beforeend", `<option value="${esc(keep)}" selected>${esc(keep)}（清單裡沒有這個名字）</option>`);
       }
-      const what = (res.kind || "library") === "builtin" ? "模型內建聲音" : "audio.cpp 音色庫";
-      out.textContent = res.error ? res.error : `${what}：${voices.length} 個選項（模型 ${model}）`;
-      if (note) {
-        note.textContent = (res.kind || "library") === "builtin"
-          ? "這個模型用內建聲音（vivian…）。留空＝模型預設。"
-          : "這個模型是聲音複製（clon），要從 audio.cpp 音色庫挑一個參考聲音，不然合成會失敗、配音會降級。";
+      if (kind === "design") {
+        out.textContent = `聲音設計模型（vdes）：依語氣／音色指示直接生成（模型 ${model}）`;
+        if (note) {
+          note.textContent = isBreeze
+            ? "BreezeTTS 2 聲音設計模式：直接依下方「語氣／音色指示」設計音色（不需選參考音色，多段配音會自動鎖定首段聲線）。若下方填了參考音檔路徑＋逐字稿，則改走參考音色複製。"
+            : "聲音設計模型（vdes）：依下方「語氣／音色指示」直接設計音色，不需要選擇參考聲音。";
+        }
+      } else {
+        const what = kind === "builtin" ? "模型內建聲音" : "audio.cpp 音色庫";
+        out.textContent = res.error ? res.error : `${what}：${voices.length} 個選項（模型 ${model}）`;
+        if (note) {
+          note.textContent = kind === "builtin"
+            ? "這個模型用內建聲音（vivian…）。留空＝模型預設。"
+            : (isBreeze
+              ? "BreezeTTS 2 聲音複製模式：請從音色庫選一個參考聲音（或填下方參考音檔路徑）並填寫對應逐字稿（reference_text）；同時支援語氣指示（instruct）調整風格。"
+              : "這個模型是聲音複製（clon），要從 audio.cpp 音色庫挑一個參考聲音，不然合成會失敗、配音會降級。");
+        }
       }
     } catch (e) {
       sel.innerHTML = `<option value="">（模型預設）</option>`
@@ -534,6 +601,15 @@ function setupVoicePicker(root, s, collect) {
 
   $("#t-voices-refresh", root).onclick = load;
   if (tsel) tsel.onchange = load;
+  const fillRefBtn = $("#t-reftext-from-voice", root);
+  if (fillRefBtn) {
+    fillRefBtn.onclick = () => {
+      const v = (sel.value || "").trim();
+      if (!v) { toast("請先在上方選一個聲音"); return; }
+      $("#t-reference_text", root).value = v;
+      toast("已將聲音名稱填入逐字稿");
+    };
+  }
   $("#t-test-voice", root).onclick = async () => {
     const outEl = $("#t-test-out", root);
     const player = $("#t-test-player", root);
@@ -560,6 +636,129 @@ function setupVoicePicker(root, s, collect) {
     }
   };
   load();
+}
+
+/** Interactive BreezeTTS 2 voice designer + project-local designed voice library (`data/voices/`). */
+function setupVoiceDesignStudio(root, s, collect) {
+  const studio = $("#t-design-studio", root);
+  if (!studio) return;
+  const instEl = $("#t-design-instruct", root);
+  const sampleEl = $("#t-design-sample", root);
+  const outEl = $("#t-design-out", root);
+  const player = $("#t-design-player", root);
+  const saveRow = $("#t-design-save-row", root);
+  const nameEl = $("#t-design-name", root);
+  const listEl = $("#t-designed-list", root);
+  let lastPreview = null;
+
+  $$("[data-dpreset]", studio).forEach((b) => {
+    b.onclick = () => { instEl.value = b.dataset.dpreset; };
+  });
+
+  const renderList = async () => {
+    try {
+      const res = await api("/api/tts/designed");
+      const items = res.items || [];
+      if (!items.length) {
+        listEl.innerHTML = `<div class="muted">尚無已儲存的設計音色。試聽滿意後可按「儲存為參考音色」。</div>`;
+        return;
+      }
+      listEl.innerHTML = `<div style="font-weight:600;margin-bottom:6px">已儲存的設計音色（${items.length}）</div>` +
+        items.map((v) => `
+          <div class="row" style="padding:6px 0;border-top:1px dashed var(--line);gap:8px;align-items:center">
+            <div class="grow" style="min-width:0">
+              <div><b>${esc(v.name)}</b> <span class="muted">${esc(String(v.duration_s ?? ""))}s・${esc(v.model || "breeze-tts")}</span></div>
+              <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.instruct || "")}">${esc(v.instruct || "")}</div>
+            </div>
+            <button type="button" class="btn" data-dv-play="${esc(v.id)}">試聽</button>
+            <button type="button" class="btn primary" data-dv-apply="${esc(v.id)}">套用</button>
+            <button type="button" class="btn danger" data-dv-del="${esc(v.id)}">刪除</button>
+          </div>`).join("");
+      const byId = new Map(items.map((v) => [v.id, v]));
+      $$("[data-dv-play]", listEl).forEach((b) => {
+        b.onclick = () => {
+          const v = byId.get(b.dataset.dvPlay);
+          if (!v) return;
+          player.innerHTML = `<audio controls autoplay src="${esc(v.audio_url)}" style="width:100%"></audio>`;
+        };
+      });
+      $$("[data-dv-apply]", listEl).forEach((b) => {
+        b.onclick = () => {
+          const v = byId.get(b.dataset.dvApply);
+          if (!v) return;
+          $("#t-voice_ref", root).value = v.wav_path || "";
+          $("#t-reference_text", root).value = v.reference_text || "";
+          if (v.instruct && !$("#t-instruct", root).value.trim()) {
+            $("#t-instruct", root).value = v.instruct;
+          }
+          toast(`已套用設計音色「${v.name}」（含參考音檔與逐字稿），記得按「儲存設定」`);
+        };
+      });
+      $$("[data-dv-del]", listEl).forEach((b) => {
+        b.onclick = async () => {
+          const id = b.dataset.dvDel;
+          await api(`/api/tts/designed/${encodeURIComponent(id)}`, { method: "DELETE" });
+          toast("已刪除設計音色");
+          renderList();
+        };
+      });
+    } catch (e) {
+      listEl.innerHTML = `<div class="muted">讀取設計音色失敗：${esc(e.message)}</div>`;
+    }
+  };
+
+  $("#t-design-run", root).onclick = async () => {
+    const instruct = (instEl.value || "").trim();
+    if (!instruct) { outEl.textContent = "✗ 請先填寫聲音描述"; return; }
+    const text = (sampleEl.value || "").trim();
+    outEl.textContent = "設計並合成試聽中…（首次載入 BreezeTTS 2 需稍候）";
+    player.innerHTML = "";
+    saveRow.style.display = "none";
+    lastPreview = null;
+    let cur;
+    try { cur = collect(); } catch { cur = s; }
+    try {
+      const res = await api("/api/tts/design", {
+        method: "POST",
+        body: { instruct, text, tts: cur.tts, response_format: "json" },
+      });
+      lastPreview = res;
+      const src = `data:audio/wav;base64,${res.audio_base64}`;
+      outEl.textContent = `✓ 生成成功（${res.model}・${res.duration_s} 秒）`;
+      player.innerHTML = `<audio controls autoplay src="${src}" style="width:100%"></audio>`;
+      saveRow.style.display = "";
+      if (!nameEl.value.trim()) nameEl.value = instruct.slice(0, 16);
+    } catch (e) {
+      outEl.textContent = `✗ ${e.message}`;
+    }
+  };
+
+  $("#t-design-save", root).onclick = async () => {
+    if (!lastPreview) return;
+    const name = (nameEl.value || "").trim();
+    if (!name) { toast("請填寫音色名稱"); return; }
+    try {
+      const rec = await api("/api/tts/designed", {
+        method: "POST",
+        body: {
+          name,
+          audio_base64: lastPreview.audio_base64,
+          instruct: lastPreview.instruct,
+          reference_text: lastPreview.reference_text,
+          model: lastPreview.model,
+          params: lastPreview.params || {},
+        },
+      });
+      toast(`已儲存設計音色「${rec.name}」`);
+      nameEl.value = "";
+      saveRow.style.display = "none";
+      renderList();
+    } catch (e) {
+      toast(`儲存失敗：${e.message}`);
+    }
+  };
+
+  renderList();
 }
 
 async function setupYouTubePane(root, s, collect) {

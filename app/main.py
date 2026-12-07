@@ -1,6 +1,7 @@
 """Content Factory web app (FastAPI)."""
 from __future__ import annotations
 
+import base64
 import csv
 import html
 import io
@@ -9,6 +10,7 @@ import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
@@ -141,6 +143,107 @@ def tts_test(body: dict = Body(default={})):
     except media.MediaError as e:
         raise HTTPException(502, str(e))
     return Response(content=wav, media_type="audio/wav")
+
+
+@app.post("/api/tts/design")
+def tts_design(body: dict = Body(default={})):
+    """Design a voice from a text description using BreezeTTS 2 (or another vdes model).
+
+    By default returns raw `audio/wav` with metadata headers so the browser can audition it and
+    later save the exact same clip. Pass `response_format="json"` for base64 WAV + metadata, or
+    `save=true` with `name` to generate and persist in one call.
+    """
+    instruct = str(body.get("instruct") or "").strip()
+    if not instruct:
+        raise HTTPException(400, "請填寫聲音設計描述（instruct）")
+    text = str(body.get("text") or media.DEFAULT_DESIGN_SAMPLE).strip()[:300] or media.DEFAULT_DESIGN_SAMPLE
+    model = str(body.get("model") or "").strip()
+    over = body.get("tts") if isinstance(body.get("tts"), dict) else None
+    try:
+        wav, meta = media.design_voice(instruct, text, model=model, cfg=over)
+    except media.MediaError as e:
+        raise HTTPException(502, str(e))
+    if body.get("save"):
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise HTTPException(400, "儲存音色需要填寫名稱（name）")
+        try:
+            rec = media.save_designed_voice(
+                name, wav, instruct=meta["instruct"], reference_text=meta["reference_text"],
+                model=meta["model"], params=meta.get("params"),
+            )
+        except media.MediaError as e:
+            raise HTTPException(400, str(e))
+        return {**rec, "audio_url": f"/api/tts/designed/{rec['id']}/audio"}
+    if str(body.get("response_format") or "").strip().lower() == "json":
+        return {**meta, "audio_base64": base64.b64encode(wav).decode("ascii")}
+    headers = {
+        "X-TTS-Model": quote(meta["model"], safe=""),
+        "X-TTS-Reference-Text": quote(meta["reference_text"], safe=""),
+        "X-TTS-Duration": str(meta["duration_s"]),
+    }
+    return Response(content=wav, media_type="audio/wav", headers=headers)
+
+
+@app.get("/api/tts/designed")
+def tts_designed_list():
+    items = [{**r, "audio_url": f"/api/tts/designed/{r['id']}/audio"} for r in media.list_designed_voices()]
+    return {"items": items}
+
+
+@app.post("/api/tts/designed")
+def tts_designed_save(body: dict = Body(default={})):
+    """Save a previewed designed voice (from `audio_base64`), or generate-and-save from `instruct`."""
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "請填寫音色名稱")
+    instruct = str(body.get("instruct") or "").strip()
+    model = str(body.get("model") or "").strip()
+    ref_text = str(body.get("reference_text") or "").strip()
+    params = body.get("params") if isinstance(body.get("params"), dict) else {}
+    raw_b64 = str(body.get("audio_base64") or "").strip()
+    if raw_b64:
+        try:
+            wav = media.decode_audio_base64(raw_b64)
+            rec = media.save_designed_voice(
+                name, wav, instruct=instruct, reference_text=ref_text,
+                model=model or "breeze-tts", params=params,
+            )
+        except media.MediaError as e:
+            raise HTTPException(400, str(e))
+        return {**rec, "audio_url": f"/api/tts/designed/{rec['id']}/audio"}
+    if not instruct:
+        raise HTTPException(400, "需要 audio_base64 或聲音設計描述（instruct）")
+    text = str(body.get("text") or ref_text or media.DEFAULT_DESIGN_SAMPLE).strip()[:300]
+    over = body.get("tts") if isinstance(body.get("tts"), dict) else None
+    try:
+        wav, meta = media.design_voice(instruct, text, model=model, cfg=over)
+        rec = media.save_designed_voice(
+            name, wav, instruct=meta["instruct"], reference_text=meta["reference_text"],
+            model=meta["model"], params=meta.get("params"),
+        )
+    except media.MediaError as e:
+        raise HTTPException(502, str(e))
+    return {**rec, "audio_url": f"/api/tts/designed/{rec['id']}/audio"}
+
+
+@app.get("/api/tts/designed/{vid}/audio")
+def tts_designed_audio(vid: str):
+    wav = media.designed_voice_wav(vid)
+    if not wav:
+        raise HTTPException(404, "找不到這個設計音色")
+    return FileResponse(str(wav), media_type="audio/wav")
+
+
+@app.delete("/api/tts/designed/{vid}")
+def tts_designed_delete(vid: str):
+    try:
+        ok = media.delete_designed_voice(vid)
+    except media.MediaError as e:
+        raise HTTPException(400, str(e))
+    if not ok:
+        raise HTTPException(404, "找不到這個設計音色")
+    return {"ok": True, "id": vid}
 
 
 @app.put("/api/settings")

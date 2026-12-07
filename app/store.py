@@ -157,12 +157,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "voice": "vivian",                # 唯一的聲音欄位：customvoice 內建聲音，或 clon 模型的音色庫名稱
         "language": "chinese",
         "instruct": "自然、清楚、有精神的科技節目主持人語氣",
-        "voice_ref": "",                  # 參考音檔路徑；優先於 voice；index-tts2.5 / zonos3-mini 可用
+        "voice_ref": "",                  # 參考音檔路徑；優先於 voice；index-tts2.5 / zonos3-mini / breeze-tts 可用
+        "reference_text": "",             # 參考音檔逐字稿（BreezeTTS 2 聲音複製必填；套用設計音色時自動帶入）
         "ref_voice": "",                  # 已棄用（PR #4）：舊設定讀到時會拿來當 voice 的初值
         "emotion": "",                    # index-tts2.5 的情緒示範文字
         "emotion_alpha": 1.0,             # 0–1，情緒強度
         "per_scene_emotion": False,       # 逐段套用講稿情緒；Qwen3 的語氣指令會讓聲音聽起來像換人，預設關
         "convert_simplified": True,       # 送 TTS 前把繁體轉簡體（audio.cpp 讀繁常常出錯）
+        "breeze_anchor_voice": True,      # BreezeTTS 2 聲音設計多段配音時，用首段音檔＋逐字稿鎖定後續段落音色
+        "breeze_guidance_scale": 1.0,     # BreezeTTS 2 CFG 強度（>=0；1.0 關閉 CFG，>1 較貼合聲音設計描述）
+        "breeze_temperature": 0.9,        # BreezeTTS 2 backbone 取樣溫度（>0）
+        "breeze_depth_temperature": 0.9,  # BreezeTTS 2 depth decoder 取樣溫度（>0）
+        "breeze_top_k": 50,               # BreezeTTS 2 top-k（<=0 停用）
+        "breeze_top_p": 1.0,              # BreezeTTS 2 nucleus top-p（>=1 停用）
+        "breeze_seed": 0,                 # BreezeTTS 2 種子（>=0 固定，-1 隨機）
+        "breeze_max_tokens": 1500,        # BreezeTTS 2 單段最大聲學 frame 數
         "align_model": "qwen3-forced-aligner-0.6b",
         "align_language": "Chinese",
     },

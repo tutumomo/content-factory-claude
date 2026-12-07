@@ -1,10 +1,14 @@
 """Narration (audio.cpp TTS + forced alignment), subtitles and ffmpeg assembly, with measured checks."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import time
 import wave
 from pathlib import Path
 
@@ -43,6 +47,36 @@ def _post_busy_retry(url: str, wait_total: float = 900, **kw) -> httpx.Response:
                 v[1].seek(0)
 
 
+def is_breeze_model(model: str, family: str = "") -> bool:
+    """True when the model belongs to audio.cpp's BreezeTTS 2 family (`breeze_tts`)."""
+    if (family or "").strip().lower() == "breeze_tts":
+        return True
+    return "breeze" in (model or "").strip().lower()
+
+
+def is_voice_design_model(model: str, task: str = "") -> bool:
+    """True for instruction-driven voice-design models (`task=vdes`) that don't take a reference voice."""
+    t = (task or "").strip().lower()
+    if t == "vdes":
+        return True
+    if t in ("clon", "tts"):
+        return False
+    m = (model or "").strip().lower()
+    if any(tok in m for tok in ("voicedesign", "voicegen", "vdesign", "vdes")):
+        return True
+    # audio.cpp's catalog registers BreezeTTS 2 VoiceDesign as `breeze-tts` and Clone as `breeze-tts-clone`.
+    if "breeze" in m and "clon" not in m:
+        return True
+    return False
+
+
+def tts_input_text(cfg: dict, text: str) -> str:
+    """Apply the 繁轉簡 toggle using the exact same rule as `_tts_body`."""
+    if cfg.get("convert_simplified", True) and str(cfg.get("language", "")).lower() in ("chinese", "中文", "zh"):
+        return to_simplified(text)
+    return text
+
+
 def has_reference_voice(cfg: dict) -> bool:
     """True when a clon model would get a reference voice (library name, file path, or builtin voice)."""
     if (cfg.get("ref_voice") or "").strip() or (cfg.get("voice_ref") or "").strip():
@@ -52,8 +86,8 @@ def has_reference_voice(cfg: dict) -> bool:
 
 def tts_health(timeout: float = 5) -> dict:
     cfg = store.get_settings()["tts"]
-    out = {"ok": False, "models": [], "model": cfg["model"], "task": "",
-           "needs_voice_ref": False, "detail": ""}
+    out = {"ok": False, "models": [], "model": cfg["model"], "family": "", "task": "",
+           "needs_voice_ref": False, "reference_text_missing": False, "detail": ""}
     try:
         r = httpx.get(cfg["base_url"].rstrip("/") + "/v1/models", timeout=timeout)
         r.raise_for_status()
@@ -63,14 +97,21 @@ def tts_health(timeout: float = 5) -> dict:
         return out
     out["models"] = [m.get("id") for m in rows]
     out["ok"] = cfg["model"] in out["models"]
-    out["task"] = next((m.get("task") or "" for m in rows if m.get("id") == cfg["model"]), "")
-    # index-tts2.5 / qwen3 Base answer task=clon: without a reference voice the server replies 500
-    # and the episode silently falls back to Edge TTS, so say it before the render starts.
+    row = next((m for m in rows if m.get("id") == cfg["model"]), {})
+    out["family"] = (row.get("family") or "").strip()
+    out["task"] = (row.get("task") or "").strip()
+    # index-tts2.5 / qwen3 Base / breeze-tts-clone answer task=clon: without a reference voice the
+    # server fails (or falls back to unconditioned design on Breeze) so flag it before render starts.
     out["needs_voice_ref"] = out["task"] == "clon" and not has_reference_voice(cfg)
+    breeze = is_breeze_model(cfg["model"], out["family"])
+    has_ref_audio = bool((cfg.get("voice_ref") or "").strip()) or (out["task"] == "clon" and has_reference_voice(cfg))
+    out["reference_text_missing"] = breeze and has_ref_audio and not (cfg.get("reference_text") or "").strip()
     if not out["ok"]:
         out["detail"] = f"伺服器上沒有 {cfg['model']}"
     elif out["needs_voice_ref"]:
         out["detail"] = f"{cfg['model']} 是聲音複製模型，但沒有設定參考聲音；配音會失敗並降級成備援聲音。請到系統設定的「參考聲音」挑一個。"
+    elif out["reference_text_missing"]:
+        out["detail"] = f"就緒（提醒：BreezeTTS 2 聲音複製需要參考音檔逐字稿，若伺服器 prompt_text 未填，請在設定頁補填 reference_text）"
     else:
         out["detail"] = "就緒"
     return out
@@ -112,36 +153,54 @@ def list_models(base_url: str | None = None) -> dict:
     return out
 
 
-def _model_task(base: str, model: str, timeout: float = 8) -> str:
+def _model_info(base: str, model: str, timeout: float = 8) -> dict:
     try:
         r = httpx.get(base + "/v1/models", timeout=timeout)
         r.raise_for_status()
         for m in r.json().get("data", []):
             if m.get("id") == model:
-                return (m.get("task") or "").strip()
+                return {
+                    "id": m.get("id") or model,
+                    "family": (m.get("family") or "").strip(),
+                    "task": (m.get("task") or "").strip(),
+                    "mode": (m.get("mode") or "").strip(),
+                    "loaded": bool(m.get("loaded")),
+                }
     except (httpx.HTTPError, ValueError):
-        return ""
-    return ""
+        return {}
+    return {}
+
+
+def _model_task(base: str, model: str, timeout: float = 8) -> str:
+    return (_model_info(base, model, timeout=timeout).get("task") or "").strip()
 
 
 def list_voices(base_url: str | None = None, model: str | None = None) -> dict:
     """Voices for the settings dropdown, shaped by the model's task.
 
     audio.cpp answers the same voice_dir library for every model id (measured 2026-11-22), so the
-    builtin-vs-library split is made here: task=clon -> reference library; qwen3 …-customvoice ->
-    the model's builtin speaker names; anything else -> the reference library (the only list the
-    server can actually resolve). A human-readable `error` is returned when the server is down
-    or the library is empty, so the UI never shows a blank unexplained select.
+    builtin-vs-library-vs-design split is made here:
+      - task=vdes -> voice design (no reference voice required; driven by `instruct`)
+      - qwen3 …-customvoice (not clon) -> the model's builtin speaker names
+      - task=clon or anything else -> the reference library (the only list the server can resolve)
+    A human-readable `error` is returned when the server is down or the library is empty, so the UI
+    never shows a blank unexplained select.
     """
     cfg = store.get_settings()["tts"]
     base = (base_url or cfg["base_url"]).rstrip("/")
     mdl = (model or cfg["model"]).strip()
-    task = _model_task(base, mdl)
+    info = _model_info(base, mdl)
+    task = info.get("task") or ""
+    family = info.get("family") or ("breeze_tts" if is_breeze_model(mdl) else "")
     builtin = task != "clon" and "customvoice" in mdl
-    out: dict = {"base_url": base, "model": mdl, "task": task,
-                 "kind": "builtin" if builtin else "library", "voices": [], "error": None}
+    design = task == "vdes"
+    kind = "builtin" if builtin else ("design" if design else "library")
+    out: dict = {"base_url": base, "model": mdl, "family": family, "task": task,
+                 "kind": kind, "voices": [], "error": None}
     if builtin:
         out["voices"] = list(BUILTIN_VOICES)
+        return out
+    if design:
         return out
     try:
         r = httpx.get(base + "/v1/audio/voices", params={"model": mdl}, timeout=8)
@@ -156,49 +215,116 @@ def list_voices(base_url: str | None = None, model: str | None = None) -> dict:
     return out
 
 
-def _tts_body(cfg: dict, text: str, emotion: str = "") -> dict:
-    """Request body for /v1/audio/speech; shared by narration and the settings test button.
+def _breeze_options(cfg: dict) -> dict:
+    """Validated BreezeTTS 2 sampling/generation options per audio.cpp model_specs/breeze_tts.json."""
+    opts: dict = {}
 
-    The 繁轉簡 toggle is applied here so the settings test line goes through exactly the same
-    conversion as an episode's narration.
+    def _num(key: str, cast):
+        v = cfg.get(key)
+        if v is None or v == "":
+            return None
+        try:
+            return cast(v)
+        except (TypeError, ValueError):
+            return None
+
+    gs = _num("breeze_guidance_scale", float)
+    if gs is not None and gs >= 0.0:
+        opts["guidance_scale"] = f"{gs:g}"
+    temp = _num("breeze_temperature", float)
+    if temp is not None and temp > 0.0:
+        opts["temperature"] = f"{temp:g}"
+    dtemp = _num("breeze_depth_temperature", float)
+    if dtemp is not None and dtemp > 0.0:
+        opts["depth_temperature"] = f"{dtemp:g}"
+    top_k = _num("breeze_top_k", int)
+    if top_k is not None:
+        opts["top_k"] = str(top_k)
+    top_p = _num("breeze_top_p", float)
+    if top_p is not None and top_p > 0.0:
+        opts["top_p"] = f"{top_p:g}"
+    seed = _num("breeze_seed", int)
+    if seed is not None and seed >= -1:
+        # audio.cpp resolves seed="-1" to a fresh random seed; >=0 is deterministic uint64.
+        opts["seed"] = str(seed)
+    max_tok = _num("breeze_max_tokens", int)
+    if max_tok is not None and max_tok >= 1:
+        opts["max_tokens"] = str(max_tok)
+    return opts
+
+
+def _tts_body(cfg: dict, text: str, emotion: str = "") -> dict:
+    """Request body for /v1/audio/speech; shared by narration, voice design, and the settings test.
+
+    The 繁轉簡 toggle is applied here so every path goes through the exact same conversion.
+    BreezeTTS 2 (`family=breeze_tts`) validates options strictly against `breeze_tts.json`:
+      - accepts `instruct`, `reference_text`, `guidance_scale`, `temperature`, `depth_temperature`,
+        `top_k`, `top_p`, `seed`, `max_tokens` (and rejects unknown keys like `language`, `emotion`,
+        `emotion_alpha`, `x_vector_only_mode`);
+      - pure voice design (`vdes` without `voice_ref`) must omit `voice` so a leftover voice_dir
+        name does not silently switch BreezeTTS 2 into cloning mode and fail on missing reference_text;
+      - voice cloning (`voice_ref` or `clon` model + `voice`) sends `reference_text` when configured.
     """
-    if cfg.get("convert_simplified", True) and str(cfg.get("language", "")).lower() in ("chinese", "中文", "zh"):
-        text = to_simplified(text)
+    text = tts_input_text(cfg, text)
     model = cfg["model"]
     qwen = model.startswith("qwen3")
+    breeze = is_breeze_model(model, str(cfg.get("_family") or ""))
+    task = str(cfg.get("_task") or "").strip()
+    design_model = is_voice_design_model(model, task)
     opts: dict = {}
     if qwen and str(cfg.get("language") or "").strip():
         # qwen3 needs the language hint. IndexTTS2.5 also *declares* a `language` param, but it
         # reads the value aloud at the start of every chunk (measured 2026-11-22: sending
-        # "chinese" made ASR hear "柴尼是第一段旁白…"), so leave it out for every other model —
-        # its docs say empty/auto selects the language from the text. The 繁轉簡 check above
-        # still keys off cfg["language"], which is independent of what goes on the wire.
+        # "chinese" made ASR hear "柴尼是第一段旁白…"), and BreezeTTS 2 rejects `language` outright.
+        # The 繁轉簡 check above still keys off cfg["language"], independent of the wire payload.
         opts["language"] = cfg["language"]
-    if cfg.get("instruct"):
-        opts["instruct"] = cfg["instruct"]
-    emo = (emotion or "").strip() or (cfg.get("emotion") or "")
+    if (cfg.get("instruct") or "").strip():
+        opts["instruct"] = str(cfg["instruct"]).strip()
+    emo = (emotion or "").strip() or (cfg.get("emotion") or "").strip()
     if emo:
-        if qwen:
-            # qwen3 takes a free-text instruct: fold the per-scene emotion into it
+        if qwen or breeze or design_model:
+            # Instruction-conditioned models take free-text `instruct` and reject `emotion`/`emotion_alpha`.
             opts["instruct"] = "，".join(x for x in (opts.get("instruct"), f"語氣：{emo}") if x)
         else:
             opts["emotion"] = emo
             opts["emotion_alpha"] = float(cfg.get("emotion_alpha") or 1.0)
-    body = {"model": model, "input": text}
+    if breeze:
+        opts.update(_breeze_options(cfg))
+
+    body: dict = {"model": model, "input": text}
     # `voice` is the one field the settings UI writes; `ref_voice` is the deprecated field from
     # PR #4 and only seeds `voice` when that is empty (store.get_settings does the same).
     voice = (cfg.get("voice") or "").strip() or (cfg.get("ref_voice") or "").strip()
+    voice_ref = (cfg.get("voice_ref") or "").strip()
+    ref_text = (cfg.get("reference_text") or "").strip()
+    if ref_text:
+        ref_text = tts_input_text(cfg, ref_text)
     library_voice = bool(voice) and voice not in BUILTIN_VOICES
-    if voice and (qwen or library_voice):
+    design_only = bool(cfg.get("_design_only")) or (design_model and not voice_ref)
+
+    if design_only:
+        # Pure voice design: omit voice/voice_ref/reference_text so audio.cpp runs instruction-only vdes.
+        pass
+    elif voice_ref:
+        body["voice_ref"] = voice_ref
+        if ref_text:
+            body["reference_text"] = ref_text
+        if not breeze and voice and (qwen or library_voice):
+            # Preserve legacy non-breeze behavior; audio.cpp warns against mixing voice + voice_ref on Breeze.
+            body["voice"] = voice
+            if library_voice and qwen:
+                opts["x_vector_only_mode"] = True
+    elif voice and (qwen or library_voice):
         # audio.cpp resolves `voice` against its reference library first; measured working with
-        # model=index-tts2.5 and a voice_dir name (no voice_ref path needed).
+        # model=index-tts2.5 and breeze-tts-clone (with reference_text).
         body["voice"] = voice
         if library_voice and qwen:
             # voice_dir recordings carry no transcript, so ask Qwen3 for the speaker-embedding
             # clone instead of ICL (which would demand reference_text).
             opts["x_vector_only_mode"] = True
-    if cfg.get("voice_ref"):
-        body["voice_ref"] = cfg["voice_ref"]
+        if ref_text:
+            body["reference_text"] = ref_text
+
     if opts:
         body["options"] = opts
     return body
@@ -218,6 +344,227 @@ def test_tts(text: str = "這是參考聲音測試", emotion: str = "", cfg: dic
     if r.status_code != 200 or not r.content.startswith(b"RIFF"):
         raise MediaError(f"audio.cpp HTTP {r.status_code}：{r.text[:400]}")
     return r.content
+
+
+# ---------- BreezeTTS 2 Voice Design & project voice library ----------
+
+DEFAULT_DESIGN_SAMPLE = "歡迎來到今天的節目，接下來我們用幾分鐘把重點一次講清楚。"
+_SAFE_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fff]+$")
+
+
+def voices_dir() -> Path:
+    """Project-local directory for voices designed with BreezeTTS 2 (isolated under CF_DATA in tests)."""
+    return store.DATA / "voices"
+
+
+def _wav_info_bytes(data: bytes) -> tuple[float, int]:
+    if not data.startswith(b"RIFF"):
+        raise MediaError("音檔不是有效的 WAV 格式")
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            rate = w.getframerate() or 24000
+            dur = w.getnframes() / float(rate)
+            return round(dur, 2), rate
+    except wave.Error as e:
+        raise MediaError(f"WAV 格式損毀：{e}") from e
+
+
+def find_voice_design_model(base_url: str | None = None) -> str:
+    """Pick the best available voice-design model on the audio.cpp server (prefers BreezeTTS 2)."""
+    cfg = store.get_settings()["tts"]
+    base = (base_url or cfg["base_url"]).rstrip("/")
+    cur = (cfg.get("model") or "").strip()
+    try:
+        r = httpx.get(base + "/v1/models", timeout=5)
+        r.raise_for_status()
+        rows = r.json().get("data", [])
+    except (httpx.HTTPError, ValueError):
+        return cur if is_breeze_model(cur) and is_voice_design_model(cur) else "breeze-tts"
+    # 1) BreezeTTS 2 with task=vdes (ideal: official voice design entry)
+    for m in rows:
+        if (m.get("family") or "") == "breeze_tts" and (m.get("task") or "") == "vdes":
+            return m["id"]
+    # 2) Any BreezeTTS 2 model (tts/clon also support instruction-conditioned voice design without ref audio)
+    for m in rows:
+        if (m.get("family") or "") == "breeze_tts":
+            return m["id"]
+    # 3) Any other voice-design model
+    for m in rows:
+        if (m.get("task") or "") == "vdes":
+            return m["id"]
+    return cur or "breeze-tts"
+
+
+def design_voice(
+    instruct: str,
+    text: str = DEFAULT_DESIGN_SAMPLE,
+    *,
+    model: str = "",
+    cfg: dict | None = None,
+) -> tuple[bytes, dict]:
+    """Generate a brand-new voice sample via BreezeTTS 2 (or another vdes model) from text description.
+
+    Always runs in pure voice-design mode (`_design_only=True`: no `voice`, `voice_ref`, or
+    `reference_text` sent). Returns `(wav_bytes, metadata)` where `metadata["reference_text"]` is
+    the exact transcript needed to reuse this clip as a fixed reference voice in later TTS runs.
+    """
+    desc = (instruct or "").strip()
+    if not desc:
+        raise MediaError("請填寫聲音設計描述（instruct）")
+    sample = (text or DEFAULT_DESIGN_SAMPLE).strip()[:300] or DEFAULT_DESIGN_SAMPLE
+    cur = {**store.get_settings()["tts"], **(cfg or {})}
+    mdl = (model or "").strip()
+    if not mdl:
+        cand = (cur.get("model") or "").strip()
+        mdl = cand if (is_breeze_model(cand) and is_voice_design_model(cand)) else find_voice_design_model(cur.get("base_url"))
+    run_cfg = {**cur, "model": mdl, "instruct": desc, "emotion": "", "voice": "", "voice_ref": "",
+               "reference_text": "", "_design_only": True}
+    body = _tts_body(run_cfg, sample)
+    try:
+        r = httpx.post(cur["base_url"].rstrip("/") + "/v1/audio/speech", json=body, timeout=240)
+    except httpx.HTTPError as e:
+        raise MediaError(f"聲音設計連線失敗：{e}") from e
+    if r.status_code != 200 or not r.content.startswith(b"RIFF"):
+        raise MediaError(f"audio.cpp HTTP {r.status_code}：{r.text[:400]}")
+    dur, rate = _wav_info_bytes(r.content)
+    meta = {
+        "model": mdl,
+        "instruct": desc,
+        "text": sample,
+        "reference_text": body["input"],
+        "duration_s": dur,
+        "sample_rate": rate,
+        "params": _breeze_options(run_cfg) if is_breeze_model(mdl) else {},
+    }
+    return r.content, meta
+
+
+def _slug_voice_id(name: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", (name or "").strip()).strip("_-")
+    if not clean:
+        clean = "voice"
+    clean = clean[:40]
+    stamp = hashlib.sha1(f"{name}|{time.time_ns()}".encode("utf-8")).hexdigest()[:6]
+    return f"{clean}-{stamp}"
+
+
+def _validate_voice_id(vid: str) -> str:
+    v = (vid or "").strip()
+    if not v or not _SAFE_VOICE_ID_RE.match(v) or "/" in v or "\\" in v or ".." in v:
+        raise MediaError("無效的音色 ID")
+    return v
+
+
+def save_designed_voice(
+    name: str,
+    wav_bytes: bytes,
+    *,
+    instruct: str,
+    reference_text: str,
+    model: str = "breeze-tts",
+    params: dict | None = None,
+) -> dict:
+    """Persist a designed voice WAV + metadata under `data/voices/` for reuse as `voice_ref` + `reference_text`."""
+    label = (name or "").strip()[:60]
+    if not label:
+        raise MediaError("請填寫音色名稱")
+    dur, rate = _wav_info_bytes(wav_bytes)
+    d = voices_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    vid = _slug_voice_id(label)
+    wav_path = (d / f"{vid}.wav").resolve()
+    meta_path = d / f"{vid}.json"
+    wav_path.write_bytes(wav_bytes)
+    rec = {
+        "id": vid,
+        "name": label,
+        "model": (model or "breeze-tts").strip(),
+        "instruct": (instruct or "").strip(),
+        "reference_text": (reference_text or "").strip(),
+        "wav_path": str(wav_path),
+        "duration_s": dur,
+        "sample_rate": rate,
+        "params": dict(params or {}),
+        "created_at": time.time(),
+    }
+    meta_path.write_text(json.dumps(rec, ensure_ascii=False, indent=2), "utf-8")
+    return rec
+
+
+def list_designed_voices() -> list[dict]:
+    """All saved BreezeTTS 2 designed voices (newest first)."""
+    d = voices_dir()
+    if not d.exists():
+        return []
+    items: list[dict] = []
+    for p in d.glob("*.json"):
+        try:
+            rec = json.loads(p.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        vid = str(rec.get("id") or p.stem)
+        wav = d / f"{vid}.wav"
+        if not wav.exists():
+            continue
+        rec["id"] = vid
+        rec["wav_path"] = str(wav.resolve())
+        items.append(rec)
+    items.sort(key=lambda x: float(x.get("created_at") or 0), reverse=True)
+    return items
+
+
+def get_designed_voice(vid: str) -> dict | None:
+    try:
+        clean = _validate_voice_id(vid)
+    except MediaError:
+        return None
+    d = voices_dir()
+    meta = d / f"{clean}.json"
+    wav = d / f"{clean}.wav"
+    if not (meta.exists() and wav.exists()):
+        return None
+    try:
+        rec = json.loads(meta.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    rec["id"] = clean
+    rec["wav_path"] = str(wav.resolve())
+    return rec
+
+
+def designed_voice_wav(vid: str) -> Path | None:
+    rec = get_designed_voice(vid)
+    if not rec:
+        return None
+    p = Path(rec["wav_path"])
+    return p if p.exists() else None
+
+
+def delete_designed_voice(vid: str) -> bool:
+    clean = _validate_voice_id(vid)
+    d = voices_dir()
+    meta = d / f"{clean}.json"
+    wav = d / f"{clean}.wav"
+    removed = False
+    for p in (meta, wav):
+        if p.exists():
+            p.unlink()
+            removed = True
+    return removed
+
+
+def decode_audio_base64(payload: str) -> bytes:
+    """Decode raw base64 or a `data:audio/wav;base64,...` URI."""
+    raw = (payload or "").strip()
+    if raw.startswith("data:") and "," in raw:
+        raw = raw.split(",", 1)[1]
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except Exception as e:  # noqa: BLE001
+        raise MediaError(f"音檔 base64 解碼失敗：{e}") from e
+    if not data:
+        raise MediaError("音檔資料為空")
+    return data
 
 
 def split_for_tts(text: str, limit: int = 110) -> list[str]:
@@ -264,9 +611,11 @@ def to_simplified(text: str) -> str:
     return _CC.convert(text)
 
 
-def tts(text: str, out: Path, emotion: str = "") -> Path:
-    """Narration from the audio.cpp server (qwen3 / index-tts2.5 / zonos3 …)."""
+def tts(text: str, out: Path, emotion: str = "", *, cfg_override: dict | None = None) -> Path:
+    """Narration from the audio.cpp server (qwen3 / breeze-tts / index-tts2.5 / zonos3 …)."""
     cfg = store.get_settings()["tts"]
+    if cfg_override:
+        cfg = {**cfg, **cfg_override}
     body = _tts_body(cfg, text, emotion)
     try:
         # Cap the 503 wait so a busy server falls through to the next voice source instead of
@@ -387,11 +736,14 @@ def gemini_tts(text: str, out: Path, emotion: str = "") -> Path:
 TTS_SOURCES = {"audiocpp": tts, "edge": edge_tts, "gemini": gemini_tts}
 
 
-def tts_with(source: str, text: str, out: Path, emotion: str = "") -> Path:
+def tts_with(source: str, text: str, out: Path, emotion: str = "", *, cfg_override: dict | None = None) -> Path:
     """Narration from one named source; unknown ids fail cleanly so the chain can move on."""
-    fn = TTS_SOURCES.get((source or "").lower())
+    src = (source or "").lower()
+    fn = TTS_SOURCES.get(src)
     if not fn:
         raise MediaError(f"未知的配音來源：{source}")
+    if cfg_override and src == "audiocpp":
+        return fn(text, out, emotion=emotion, cfg_override=cfg_override)
     return fn(text, out, emotion=emotion)
 
 
