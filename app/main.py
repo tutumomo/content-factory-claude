@@ -24,6 +24,7 @@ app = FastAPI(title="內容工廠")
 STATIC = store.ROOT / "static"
 store.DATA.mkdir(parents=True, exist_ok=True)
 env.load_dotenv(store.DATA / ".env")
+env.ensure_local_no_proxy()
 
 
 @app.on_event("startup")

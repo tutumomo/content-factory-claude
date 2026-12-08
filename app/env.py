@@ -99,6 +99,24 @@ def load_dotenv(path: Path | None = None, *, override: bool = False) -> dict[str
     return applied
 
 
+LOCAL_NO_PROXY = ("127.0.0.1", "localhost", "::1")
+
+
+def ensure_local_no_proxy() -> str:
+    """Ensure loopback hosts bypass any inherited HTTP(S)_PROXY for local audio.cpp / LLM / ComfyUI calls."""
+    existing = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    items = [p.strip() for p in existing.split(",") if p.strip()]
+    lowered = {p.lower() for p in items}
+    for host in LOCAL_NO_PROXY:
+        if host not in lowered:
+            items.append(host)
+            lowered.add(host)
+    merged = ",".join(items)
+    os.environ["NO_PROXY"] = merged
+    os.environ["no_proxy"] = merged
+    return merged
+
+
 def _main(argv: list[str] | None = None) -> int:
     """Emit NUL-delimited `KEY=VALUE` records for `run.sh` without shell evaluation."""
     args = sys.argv[1:] if argv is None else argv

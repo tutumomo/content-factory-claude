@@ -103,3 +103,12 @@ def test_env_example_is_present_and_parseable():
     parsed = env.parse_dotenv(example.read_text(encoding="utf-8-sig"))
     for key in ("MAGPIE_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY", "FREESOUND_API_KEY", "GEMINI_API_KEY"):
         assert key in parsed
+
+
+def test_ensure_local_no_proxy_merges_without_duplicates(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "internal.corp,127.0.0.1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    merged = env.ensure_local_no_proxy()
+    assert merged == "internal.corp,127.0.0.1,localhost,::1"
+    assert os.environ["NO_PROXY"] == merged
+    assert os.environ["no_proxy"] == merged

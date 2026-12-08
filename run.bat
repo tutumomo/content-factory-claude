@@ -7,6 +7,8 @@ cd /d "%~dp0"
 
 if "%CF_PORT%"=="" set "CF_PORT=8770"
 if "%CF_HOST%"=="" set "CF_HOST=127.0.0.1"
+if "%NO_PROXY%"=="" (set "NO_PROXY=127.0.0.1,localhost,::1") else (set "NO_PROXY=%NO_PROXY%,127.0.0.1,localhost,::1")
+set "no_proxy=%NO_PROXY%"
 
 set "PY=.venv\Scripts\python.exe"
 if not exist "%PY%" (
